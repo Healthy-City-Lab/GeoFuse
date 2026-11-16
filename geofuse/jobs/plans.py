@@ -1010,6 +1010,7 @@ def fusion_run_config(spec: JobSpec) -> dict[str, Any]:
         "exposure_plateau_m": float(s["exposure_plateau_m"]),
         "exposure_sigma_m": float(s["exposure_sigma_m"]),
         "whole_grid_scaling": bool(s["whole_grid_scaling"]) if vector else True,
+        "write_composite_map": bool(s.get("write_composite_map", False)),
         "area_balanced_split": bool(s["area_balanced_split"]) if polygon else False,
         "spatial_adjust_method": adjust,
         # Always a value: the runner reads a missing one as a job recorded

@@ -2001,6 +2001,7 @@ def run_fusion(
     exposure_plateau_m: float = 0.0,
     exposure_sigma_m: float = 35.0,
     whole_grid_scaling: bool = False,
+    write_composite_map: bool = False,
     area_balanced_split: bool = False,
     spatial_adjust_method: str = "none",
     spatial_adjust_max_df: int | None = None,
@@ -3539,14 +3540,19 @@ def run_fusion(
                     job_artifacts_root, f"composite_greenery_{ch}.tif"
                 )
                 try:
-                    engine.generate_composite_greenery_map(
-                        output_path=ch_composite_path,
-                    )
-                    _log_fusion(
-                        "OK",
-                        f"[{label}] Standalone {ch}: composite TIFF written to "
-                        f"{ch_report_dir}.",
-                    )
+                    if write_composite_map:
+                        engine.generate_composite_greenery_map(
+                            output_path=ch_composite_path,
+                        )
+                        _log_fusion(
+                            "OK",
+                            f"[{label}] Standalone {ch}: composite TIFF written "
+                            f"to {ch_report_dir}.",
+                        )
+                    else:
+                        engine.write_composite_params(
+                            ch_composite_path.replace(".tif", "_params.json")
+                        )
                 except Exception as exc:
                     _log_fusion(
                         "WARN",
@@ -3800,7 +3806,11 @@ def run_fusion(
             stage(skey("reports"), RUNNING)
             ctx.progress(
                 value=prog_ledger(),
-                status_text=f"{prefix}Generating reports + composite GeoTIFF...",
+                status_text=(
+                    f"{prefix}Generating reports + composite GeoTIFF..."
+                    if write_composite_map
+                    else f"{prefix}Generating reports..."
+                ),
             )
             report_dir = os.path.join(job_artifacts_root, "study_results")
             cgi_composite_path = os.path.join(
@@ -3808,15 +3818,20 @@ def run_fusion(
             )
             averaged_params: dict | None = dict(headline_params)
             try:
-                # No master study to plot trials from — generate the composite
-                # TIFF directly from the discovery's winning params.
-                engine.generate_composite_greenery_map(
-                    output_path=cgi_composite_path,
-                )
-                _log_fusion(
-                    "OK",
-                    f"[{label}] Composite TIFF written to {job_artifacts_root}.",
-                )
+                # The composite's params file is written on every run; the map
+                # itself only when asked for (``write_composite_map``).
+                if write_composite_map:
+                    engine.generate_composite_greenery_map(
+                        output_path=cgi_composite_path,
+                    )
+                    _log_fusion(
+                        "OK",
+                        f"[{label}] Composite TIFF written to {job_artifacts_root}.",
+                    )
+                else:
+                    engine.write_composite_params(
+                        cgi_composite_path.replace(".tif", "_params.json")
+                    )
             except Exception as exc:
                 _log_fusion(
                     "WARN",
@@ -4335,7 +4350,10 @@ def run_fusion(
                 "outcome_label": target_feature or target_display_name,
                 "standalones": standalones_bundle,
                 "artifacts_dir": job_artifacts_root,
-                "composite_path": cgi_composite_path,
+                # ``None`` unless the map was asked for and written.
+                "composite_path": (
+                    cgi_composite_path if os.path.isfile(cgi_composite_path) else None
+                ),
                 "entity_table_path": entity_table_path,
                 "report_dir": report_dir,
                 # ``None`` when the collinearity check wasn't requested.

@@ -574,6 +574,11 @@ FUSION: dict[str, Setting] = {
         "float", 35.0, lo=1.0, hi=5000.0, help="Gaussian buffer SD (m)."
     ),
     "whole_grid_scaling": _bool(True, "Scale the composite map to [0, 1]."),
+    "write_composite_map": _bool(
+        False,
+        "Write the composite GeoTIFF over the cells the entities are exposed to; "
+        "its params file is written either way.",
+    ),
     "area_balanced_split": _bool(True, "Balance polygon area across the split."),
     "spatial_split": _bool(True, "Hold out whole spatial blocks."),
     "spatial_block_size_m": Setting(

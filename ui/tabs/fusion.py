@@ -422,6 +422,7 @@ _FUSION_RUN_CONFIG_KEYS: tuple[str, ...] = (
     "exposure_plateau_m",
     "exposure_sigma_m",
     "whole_grid_scaling",
+    "write_composite_map",
     "area_balanced_split",
     "spatial_adjust_method",
     "spatial_adjust_df",
@@ -757,6 +758,7 @@ _FUSION_PARAM_TO_WIDGET: dict[str, str] = {
     "exposure_plateau_m": "fusion_exposure_plateau_m",
     "exposure_sigma_m": "fusion_exposure_sigma_m",
     "whole_grid_scaling": "fusion_whole_grid_scaling",
+    "write_composite_map": "fusion_write_composite_map",
     "area_balanced_split": "fusion_area_balanced_split",
     "spatial_split": "fusion_spatial_split",
     "spatial_block_size_m": "fusion_spatial_block_size_m",
@@ -2796,6 +2798,17 @@ def _render_study_details_panel(
             "centres; the target's own pixel size is not reused."
         ),
     )
+    _default("fusion_write_composite_map", _fs_default("write_composite_map"))
+    write_composite_map = st.checkbox(
+        "Write composite map",
+        key="fusion_write_composite_map",
+        help=(
+            "Write the composite GeoTIFF over the cells the entities are exposed "
+            "to (one per standalone channel too). Off by default: for point "
+            "entities it maps their locations. The composite's params file is "
+            "written either way."
+        ),
+    )
     if is_vector_target:
         for name in (
             "whole_grid_scaling",
@@ -3198,6 +3211,7 @@ def _render_study_details_panel(
         "exposure_plateau_m": float(exposure_plateau_m),
         "exposure_sigma_m": float(exposure_sigma_m),
         "whole_grid_scaling": bool(whole_grid_scaling),
+        "write_composite_map": bool(write_composite_map),
         "area_balanced_split": bool(area_balanced_split),
         "spatial_adjust_method": str(spatial_adjust_method),
         "spatial_adjust_df": list(spatial_adjust_df),
@@ -7406,6 +7420,9 @@ def render(output_dir: str) -> None:
                 # raster targets keep the long-standing normalized output.
                 "whole_grid_scaling": (
                     bool(whole_grid_scaling_param) if is_vector_target else True
+                ),
+                "write_composite_map": bool(
+                    study_state.get("write_composite_map", False)
                 ),
                 "area_balanced_split": (
                     area_balanced_split_param if is_polygon_target_ui else False
