@@ -240,6 +240,13 @@ Nothing below is pre-specified.
   to a shift and a positive scale; these **composite weights** are what
   `parameters.csv` records. A channel with a small spread gets a large composite
   weight for the same influence.
+- **Composite map.** A run writes `composite_greenery_params.json`, the
+  discovered params with their provenance, which is all a composite needs to
+  be rebuilt. The composite GeoTIFF itself is opt-in ("Write composite map",
+  `write_composite_map`, off by default): it covers only the cells the
+  entities are exposed to, so for point entities it maps their locations. A
+  map of a whole area from a study's params is the planned `geofuse cgi-map`
+  command.
 - **Composite scaling.** "Scale composite map to [0, 1]" rescales the written
   map only; scores, the entity table and every reported effect use the raw
   composite.

@@ -461,7 +461,8 @@ are not exchangeable entities.
 - In a spatially adjusted run the negative-control, comparator and
   specificity tables add a **Spatial smooth** column with the df of the smooth
   each slope adjusts for, and the captions say what was adjusted.
-- **Covariate impact**, **channel collinearity**, **composite maps**,
+- **Covariate impact**, **channel collinearity**, **composite maps** (when
+  "Write composite map" / `write_composite_map` was on; off by default),
   **mixed-effects metrics**, and an index of every file written. **Generate
   CGI Map**, under the map viewer, is a placeholder for a planned full-area map
   built from the study's definition; it is not available yet.

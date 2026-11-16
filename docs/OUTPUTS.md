@@ -103,9 +103,9 @@ results.
 
 ```text
 output_results/fusion/<YYYYMMDDTHHMMSS>__<short_job_id>/
-├── composite_greenery.tif              composite raster at the discovered params
-├── composite_greenery_params.json      discovered params + provenance
-├── composite_greenery_<channel>.tif    one per standalone channel, if enabled
+├── composite_greenery.tif              composite raster, with write_composite_map
+├── composite_greenery_params.json      discovered params + provenance, every run
+├── composite_greenery_<channel>.tif    per standalone channel, with write_composite_map
 ├── composite_entities.gpkg             one row per target entity: channels + CGI
 ├── results_bundle.json                 everything the results panel needs
 └── study_results/
