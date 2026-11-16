@@ -414,7 +414,10 @@ model), `k_ks` (the first zero crossing of the pointwise median of loess
 curves, span 0.1, of each sampled row's smoother weights against distance) and
 `k_rk` (the median over sampled rows of the first distance with a negative
 weight; Rainey & Keller 2024), with `n_sampled` (at most 1,000 rows) and
-`clusters`. Distances are taken within each row's cluster.
+`clusters`. Distances are taken within each row's cluster. Rows may share a
+location (distance 0). When `k̂` cannot be computed, `k_ks` and `k_rk` are
+empty and `error` gives the reason; `k_ks` is also empty, without `error`,
+when the median curve never turns negative.
 
 **`weighted.csv`** appears with the job setting `weight_column`. It holds
 the first split's held-out results weighted by that column, in the
