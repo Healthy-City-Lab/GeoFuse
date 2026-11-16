@@ -10643,20 +10643,42 @@ class MetricFusionEngine:
 
         logger.info(f"✓ Composite greenery map saved: {output_path}")
 
-        # Save parameters used. The double-underscore book-keeping keys carry
-        # the selection diagnostics; everything else is the user-facing final
-        # params the composite was built from.
-        params_path = output_path.replace(".tif", "_params.json")
+        # Grid geometry, so a viewer can size its read before opening the
+        # file. A grid over distant clusters is mostly nodata.
+        self.write_composite_params(
+            output_path.replace(".tif", "_params.json"),
+            raster={
+                "raster_width": int(width),
+                "raster_height": int(height),
+                "raster_valid_cells": int(len(vals_arr)),
+            },
+        )
+        return output_path
+
+    def write_composite_params(
+        self, params_path: str, raster: dict | None = None
+    ) -> str:
+        """The discovered params and their provenance, as JSON.
+
+        ``final_parameters`` are the user-facing params of ``self.best_params``
+        (the double-underscore book-keeping keys left out), followed by the
+        selection diagnostics: sweep, posterior, hold-out gain, null
+        calibration and coverage. ``raster`` adds the geometry of a composite
+        map written beside it. A study's composite is rebuilt from this file
+        (``geofuse cgi-map``). Returns ``params_path``.
+        """
         import json
 
+        if self.best_params is None:
+            raise ValueError(
+                "The composite's params need ``self.best_params`` set by a prior "
+                "discovery step."
+            )
+        final_params = dict(self.best_params)
         clean_params = {k: v for k, v in final_params.items() if not k.startswith("__")}
         provenance = {
             "selection_method": "bayesian_index",
-            # Grid geometry, so a viewer can size its read before opening the
-            # file. A grid over distant clusters is mostly nodata.
-            "raster_width": int(width),
-            "raster_height": int(height),
-            "raster_valid_cells": int(len(vals_arr)),
+            **(raster or {}),
             "sweep": final_params.get("__sweep__"),
             "posterior": final_params.get("__posterior__"),
             "holdout_gain": final_params.get("__holdout_gain__"),
@@ -10670,7 +10692,5 @@ class MetricFusionEngine:
                 indent=2,
                 default=str,
             )
-
         logger.info(f"✓ Parameters saved: {params_path}")
-
-        return output_path
+        return params_path
