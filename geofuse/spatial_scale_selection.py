@@ -20,9 +20,13 @@ no weight across clusters, so distances are taken within each row's cluster.
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 
 from geofuse import spatial_basis as sb
+
+_logger = logging.getLogger(__name__)
 
 #: Candidate pattern scales (m), besides no smooth.
 DEFAULT_SCALES_M: tuple[int, ...] = (
@@ -265,15 +269,25 @@ def _loess(x: np.ndarray, y: np.ndarray, at: np.ndarray, span: float) -> np.ndar
     Aw = A * w[..., None]
     N = np.swapaxes(Aw, 1, 2) @ A
     r = np.swapaxes(Aw, 1, 2) @ y[idx][..., None]
-    # Scale the polynomial terms so the normal equations stay conditioned.
-    sc = np.maximum(h[:, 0], 1e-300)
+    # Scale the polynomial terms so the normal equations stay conditioned. A
+    # window of zero width (every neighbour at the evaluation distance, as
+    # when entities share a location) keeps unit scale: its local polynomial
+    # collapses to a constant, the mean of its weights.
+    sc = np.where(h[:, 0] > 0, h[:, 0], 1.0)
     S = np.stack([np.ones_like(sc), 1 / sc, 1 / sc**2], axis=1)
     Ns = N * S[:, :, None] * S[:, None, :]
     rs = r[..., 0] * S
     try:
         coef = np.linalg.solve(Ns, rs[..., None])[..., 0]
     except np.linalg.LinAlgError:
-        coef = (np.linalg.pinv(Ns) @ rs[..., None])[..., 0]
+        # Solve the regular windows as above; the minimum-norm fit for the
+        # singular ones (too few distinct distances for a quadratic).
+        regular = np.linalg.matrix_rank(Ns) == Ns.shape[-1]
+        coef = np.empty_like(rs)
+        if regular.any():
+            coef[regular] = np.linalg.solve(Ns[regular], rs[regular][..., None])[..., 0]
+        if (~regular).any():
+            coef[~regular] = (np.linalg.pinv(Ns[~regular]) @ rs[~regular][..., None])[..., 0]
     out[:] = coef[:, 0]
     return out
 
@@ -308,10 +322,29 @@ def effective_bandwidth(
     give the same as the row). ``min(nsamp, n)`` rows are sampled; each is
     read against the rows of its own cluster (``labels``). Returns ``{k_ks,
     k_rk, n_sampled, clusters}``; a ``k`` is ``None`` when no weight turns
-    negative.
+    negative. Entities may share a location (distance 0); a loess window of
+    zero width is the mean of its weights. A numerical failure is logged and
+    returned as both ``k`` ``None`` with an ``error`` text, so the run keeps
+    its estimates.
     """
-    xy = np.asarray(xy, dtype=np.float64)
     labels = np.asarray(labels)
+    try:
+        return _effective_bandwidth(
+            np.asarray(xy, dtype=np.float64), labels, weights_of, nsamp, span, seed
+        )
+    except (np.linalg.LinAlgError, ValueError, FloatingPointError) as exc:
+        # A diagnostic: a failure here is recorded, never fatal to the run.
+        _logger.warning("Effective bandwidth not computed: %s", exc)
+        return {
+            "k_ks": None,
+            "k_rk": None,
+            "n_sampled": int(min(int(nsamp), len(labels))),
+            "clusters": int(len(np.unique(labels))),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _effective_bandwidth(xy, labels, weights_of, nsamp, span, seed) -> dict:
     n = len(xy)
     rng = np.random.default_rng(int(seed))
     pick = np.sort(rng.choice(n, size=min(int(nsamp), n), replace=False))
