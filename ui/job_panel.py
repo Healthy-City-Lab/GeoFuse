@@ -27,10 +27,9 @@ from services import (
 )
 
 from geofuse.jobs import job_ui_refresh_s
+from geofuse.jobs.state import ACTIVE, TERMINAL
 from geofuse.logger import get_job_log_lines, get_job_log_path
 
-_ACTIVE = {"queued", "running"}
-_TERMINAL = {"completed", "error", "cancelled", "interrupted"}
 _EMOJI = {
     "fusion": "🔀",
     "ndvi": "🛰️",
@@ -314,7 +313,7 @@ def _render_stage_ledger(rec) -> None:
         return
     done_count = sum(1 for s in stages if s.get("status") in _STAGE_FINISHED)
     total = len(stages)
-    expanded = rec.status in _ACTIVE or rec.status in {
+    expanded = rec.status in ACTIVE or rec.status in {
         "interrupted",
         "cancelled",
         "error",
@@ -420,9 +419,9 @@ def _render_job_card(rec, store) -> None:
 
         st.progress(float(rec.progress))
 
-        if rec.status in _TERMINAL:
+        if rec.status in TERMINAL:
             label = _TERMINAL_LABELS.get(rec.status, rec.status.capitalize())
-        elif rec.pause_event.is_set():
+        elif rec.paused:
             label = f"⏸️ Paused — {rec.status_text or 'holding'}"
         else:
             label = rec.status_text or rec.status.capitalize()
@@ -453,7 +452,7 @@ def _render_job_card(rec, store) -> None:
             )
 
         fusion_progress = rec.extra.get("fusion_study_progress")
-        if rec.type == "fusion" and rec.status not in _TERMINAL and fusion_progress:
+        if rec.type == "fusion" and rec.status not in TERMINAL and fusion_progress:
             st.progress(
                 min(1.0, fusion_progress["percent"] / 100),
                 text=(
@@ -468,7 +467,7 @@ def _render_job_card(rec, store) -> None:
         with st.expander("Details", expanded=False):
             _render_details(rec)
 
-        if rec.status in _TERMINAL:
+        if rec.status in TERMINAL:
             log_path = get_job_log_path(rec.id)
             have_file = os.path.isfile(log_path)
             if st.button(
@@ -505,9 +504,9 @@ def _render_job_card(rec, store) -> None:
             with st.expander("Error trace"):
                 st.code(error_detail or rec.error)
 
-        if rec.status in _ACTIVE:
+        if rec.status in ACTIVE:
             pause_col, cancel_col = st.columns(2, gap="small")
-            paused = rec.pause_event.is_set()
+            paused = rec.paused
             with pause_col:
                 if paused:
                     st.button(
@@ -589,7 +588,7 @@ def render_sidebar_job_monitor() -> None:
     never refreshes faster than there is progress to show.
     """
     store = get_job_store()
-    active_types = {r.type for r in store.list_all() if r.status in _ACTIVE}
+    active_types = {r.type for r in store.list_all() if r.status in ACTIVE}
     refresh_s = job_ui_refresh_s(active_types)
 
     @st.fragment(run_every=refresh_s)
@@ -604,11 +603,11 @@ def render_sidebar_job_monitor() -> None:
 
         all_recs = store.list_all()
         active = sorted(
-            [r for r in all_recs if r.status in _ACTIVE],
+            [r for r in all_recs if r.status in ACTIVE],
             key=lambda r: r.submitted_at or r.id,
         )
         terminal = sorted(
-            [r for r in all_recs if r.status in _TERMINAL],
+            [r for r in all_recs if r.status in TERMINAL],
             key=lambda r: r.completed_at or r.updated_at or "",
             reverse=True,
         )

@@ -213,17 +213,28 @@ def network_filesystem(path: str | Path, mounts=None) -> str | None:
 
 def _probe_street_view() -> tuple[str, str]:
     """Search once where Street View has coverage: ``(status, detail)``."""
+    import asyncio
+
+    import aiohttp
+
     from geofuse import streetview
 
+    async def search():
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            return await streetview.find_panorama_async(
+                *streetview.PROBE_POINT, session
+            )
+
     try:
-        pano = streetview.find_panorama(*streetview.PROBE_POINT, timeout=10)
+        pano = asyncio.run(search())
     except streetview.ServiceRetired as exc:
         return FAIL, str(exc)
     except streetview.UnexpectedAnswer as exc:
         return WARN, f"{exc}; often a temporary block of this address, try again later"
     except streetview.RateLimitedError:
         return WARN, "the search is throttling this address right now"
-    except OSError as exc:
+    except (OSError, aiohttp.ClientError) as exc:
         return FAIL, f"cannot reach Google ({exc}): GVI cannot run"
     if pano is None:
         return WARN, "the search answered but found nothing at a covered place"

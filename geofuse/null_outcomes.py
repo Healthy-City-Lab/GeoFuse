@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from geofuse.bayesian_index import clopper_pearson  # noqa: F401  (re-exported)
+
 #: Null kinds a run may ask for; ``both`` runs each.
 NULL_KINDS = ("spatial", "free", "both")
 
@@ -286,18 +288,6 @@ def _quantile(values: np.ndarray, q: float) -> float | None:
 # ────────────────────────────────────────────────────────────────────
 # Rejection rate and the sequential rule
 # ────────────────────────────────────────────────────────────────────
-
-
-def clopper_pearson(k: int, n: int, level: float = 0.95) -> tuple[float, float]:
-    """Exact binomial interval of ``k`` hits in ``n``."""
-    from scipy import stats
-
-    if n <= 0:
-        return float("nan"), float("nan")
-    a = 1.0 - level
-    lo = 0.0 if k == 0 else float(stats.beta.ppf(a / 2, k, n - k + 1))
-    hi = 1.0 if k == n else float(stats.beta.ppf(1 - a / 2, k + 1, n - k))
-    return lo, hi
 
 
 def stop_decision(

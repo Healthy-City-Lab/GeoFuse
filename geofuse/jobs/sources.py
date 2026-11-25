@@ -128,7 +128,7 @@ class LocalSource:
 
     def outputs(self, job_id: str) -> list[dict]:
         job = self.state.job(job_id)
-        return list_outputs(job.status.get("outputs") or []) if job else []
+        return list_outputs(job.output_paths) if job else []
 
     def link(self) -> dict:
         return {"state": "local"}

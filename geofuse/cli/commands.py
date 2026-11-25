@@ -226,31 +226,23 @@ def _resolve(state: StateDir, refs: list[str]) -> list[str]:
 
 
 def _fmt_progress(job) -> str:
-    st = job.status
-    if job.state in ("running",) or st.get("progress"):
-        return f"{100 * float(st.get('progress') or 0):3.0f}%"
+    if job.state == "running" or job.progress:
+        return f"{100 * job.progress:3.0f}%"
     return ""
 
 
 def _note(job) -> str:
-    st = job.status
-    if job.state in TERMINAL and st.get("error"):
-        return str(st["error"]).splitlines()[0][:70]
+    if job.state in TERMINAL and job.error:
+        return str(job.error).splitlines()[0][:70]
     if job.state == "completed":
-        return f"{len(st.get('outputs') or [])} output(s)"
+        return f"{len(job.output_paths)} output(s)"
     if job.state in TERMINAL:
         return ""
-    bracket = (st.get("extra") or {}).get("ndvi_tile_bracket")
-    text = st.get("text") or ""
-    if st.get("paused") and job.state in ACTIVE:
+    bracket = (job.status.get("extra") or {}).get("ndvi_tile_bracket")
+    text = job.status_text
+    if job.paused:
         text = f"paused · {text}" if text and text != "Held" else "paused"
     return (f"{bracket} " if bracket else "") + text[:70]
-
-
-def _shown_state(job) -> str:
-    if job.status.get("paused") and job.state in ACTIVE:
-        return "paused"
-    return job.state
 
 
 def _table(jobs) -> str:
@@ -261,7 +253,7 @@ def _table(jobs) -> str:
                 j.id,
                 str(j.spec.get("kind")),
                 j.name[:28],
-                _shown_state(j),
+                j.shown_state,
                 _fmt_progress(j),
                 _note(j),
             )
@@ -377,13 +369,13 @@ def _follow(state: StateDir, ids: list[str], stop: threading.Event) -> None:
             job = state.job(job_id)
             if job is None:
                 continue
-            tenths = int(10 * (job.status.get("progress") or 0))
-            key = (_shown_state(job), _note(job), tenths)
+            tenths = int(10 * job.progress)
+            key = (job.shown_state, _note(job), tenths)
             if last.get(job_id) != key:
                 last[job_id] = key
                 stamp = time.strftime("%H:%M:%S")
                 print(
-                    f"{stamp}  {job_id}  {job.name[:24]:24s}  {_shown_state(job):10s}"
+                    f"{stamp}  {job_id}  {job.name[:24]:24s}  {job.shown_state:10s}"
                     f"  {_fmt_progress(job):4s}  {_note(job)}",
                     flush=True,
                 )

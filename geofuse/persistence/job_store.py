@@ -15,21 +15,13 @@ from __future__ import annotations
 import json
 import threading
 import uuid
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 
+from geofuse.jobs.state import ACTIVE, TERMINAL, now_iso, parse_iso
 from geofuse.logger import drop_job_log_buffer
 from geofuse.persistence.caches import open_wal_connection
-
-_TERMINAL_STATUSES: frozenset[str] = frozenset(
-    {"completed", "error", "cancelled", "interrupted"}
-)
-_ACTIVE_STATUSES: frozenset[str] = frozenset({"queued", "running"})
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 @dataclass
@@ -66,6 +58,21 @@ class JobRecord:
     )
     extra: dict = field(default_factory=dict, repr=False, compare=False)
     _dirty: bool = field(default=False, repr=False, compare=False)
+
+    # Read under the same names as the command line's ``geofuse.jobs.state.Job``.
+
+    @property
+    def state(self) -> str:
+        return self.status
+
+    @property
+    def paused(self) -> bool:
+        return self.pause_event.is_set() and self.status in ACTIVE
+
+    @property
+    def shown_state(self) -> str:
+        """The status, or ``paused`` for an active job that holds."""
+        return "paused" if self.paused else self.status
 
 
 class JobStore:
@@ -147,7 +154,7 @@ class JobStore:
         command line's state folder); otherwise a fresh one is drawn.
         """
         job_id = job_id or uuid.uuid4().hex[:8]
-        now = _utc_now_iso()
+        now = now_iso()
         rec = JobRecord(
             id=job_id,
             type=type,
@@ -176,10 +183,10 @@ class JobStore:
             if rec is None:
                 return
             rec.status = status
-            rec.updated_at = _utc_now_iso()
+            rec.updated_at = now_iso()
             if status == "running" and rec.started_at is None:
                 rec.started_at = rec.updated_at
-            if status in _TERMINAL_STATUSES:
+            if status in TERMINAL:
                 rec.completed_at = rec.updated_at
                 # Clear stale in-progress text so the monitor doesn't show
                 # "Processing (26/425)" next to a Cancelled / Completed badge.
@@ -213,7 +220,7 @@ class JobStore:
                 rec.status_text = status_text
             if extra:
                 rec.extra.update(extra)
-            rec.updated_at = _utc_now_iso()
+            rec.updated_at = now_iso()
             rec._dirty = True
 
     def update_stage_ledger(self, job_id: str, ledger: dict) -> None:
@@ -228,7 +235,7 @@ class JobStore:
             if rec is None:
                 return
             rec.stage_ledger = dict(ledger)
-            rec.updated_at = _utc_now_iso()
+            rec.updated_at = now_iso()
             self._write_row(rec)
 
     def heartbeat(self, job_id: str) -> None:
@@ -237,7 +244,7 @@ class JobStore:
             rec = self._records.get(job_id)
             if rec is None:
                 return
-            rec.updated_at = _utc_now_iso()
+            rec.updated_at = now_iso()
             rec._dirty = True
 
     # ────────────────────────────────────────────────────────────
@@ -289,49 +296,32 @@ class JobStore:
 
     def list_active(self) -> list[JobRecord]:
         with self._lock:
-            return [r for r in self._records.values() if r.status in _ACTIVE_STATUSES]
+            return [r for r in self._records.values() if r.status in ACTIVE]
 
     def health(self, stuck_after_s: float = 30.0) -> dict:
         """Snapshot for the sidebar badge."""
-        now = datetime.now(UTC)
-        stuck_cutoff = now - timedelta(seconds=stuck_after_s)
-        err_cutoff = now - timedelta(hours=1)
+        now = time.time()
         active = 0
         stuck = 0
         errored = 0
         oldest_running_s: float | None = None
         with self._lock:
             for rec in self._records.values():
-                if rec.status in _ACTIVE_STATUSES:
+                if rec.status in ACTIVE:
                     active += 1
-                if rec.status == "running" and rec.updated_at:
-                    try:
-                        ts = datetime.strptime(
-                            rec.updated_at, "%Y-%m-%dT%H:%M:%S.%fZ"
-                        ).replace(tzinfo=UTC)
-                        if ts < stuck_cutoff:
-                            stuck += 1
-                    except ValueError:
-                        pass
-                if rec.status == "running" and rec.started_at:
-                    try:
-                        ts = datetime.strptime(
-                            rec.started_at, "%Y-%m-%dT%H:%M:%S.%fZ"
-                        ).replace(tzinfo=UTC)
-                        age = (now - ts).total_seconds()
+                if rec.status == "running":
+                    updated = parse_iso(rec.updated_at)
+                    if updated is not None and updated < now - stuck_after_s:
+                        stuck += 1
+                    started = parse_iso(rec.started_at)
+                    if started is not None:
+                        age = now - started
                         if oldest_running_s is None or age > oldest_running_s:
                             oldest_running_s = age
-                    except ValueError:
-                        pass
-                if rec.status == "error" and rec.completed_at:
-                    try:
-                        ts = datetime.strptime(
-                            rec.completed_at, "%Y-%m-%dT%H:%M:%S.%fZ"
-                        ).replace(tzinfo=UTC)
-                        if ts > err_cutoff:
-                            errored += 1
-                    except ValueError:
-                        pass
+                if rec.status == "error":
+                    completed = parse_iso(rec.completed_at)
+                    if completed is not None and completed > now - 3600.0:
+                        errored += 1
         return {
             "active": active,
             "stuck": stuck,
@@ -461,7 +451,7 @@ class JobStore:
             )
         for jid in to_interrupt:
             rec = self._records[jid]
-            rec.completed_at = _utc_now_iso()
+            rec.completed_at = now_iso()
             rec.error = rec.error or "Streamlit process restarted while running."
             self._write_row(rec)
 

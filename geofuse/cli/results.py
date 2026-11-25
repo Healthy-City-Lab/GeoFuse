@@ -46,7 +46,7 @@ def bundle_path(args) -> Path:
     job = state.job(hits[0])
     if job.spec.get("kind") != "fusion":
         raise CliError(f"Job {job.id} is a {job.spec.get('kind')} job, not fusion.")
-    for out in job.status.get("outputs") or []:
+    for out in job.output_paths:
         if str(out).endswith("results_bundle.json"):
             return Path(out)
     raise CliError(f"Job {job.id} has no results yet ({job.state}).")

@@ -1,7 +1,7 @@
 """Streamlit-free worker callables for the JobExecutor.
 
 Each runner has the signature ``run_xxx(ctx, *args, **kwargs)``. The first
-argument is always a :class:`~geofuse.persistence.job_executor.JobContext`,
+argument is always a :class:`~geofuse.jobs.subprocess_runner.SubprocJobContext`,
 used for progress publication, heartbeats, and cancellation polling. Runners
 never touch the ``JobStore`` directly and never import ``streamlit``.
 
@@ -88,7 +88,7 @@ from geofuse.mixedlm_postscore import (
 )
 from geofuse.ndvi import NDVIEngine, normalize_temporal_reducers
 from geofuse.ndvi_chains import output_stems
-from geofuse.persistence.job_executor import JobContext
+from geofuse.jobs.subprocess_runner import SubprocJobContext as JobContext
 from geofuse.raster_sampling import LAZY_RASTER_THRESHOLD_BYTES, LazyRasterArray
 from geofuse.vector_io import read_vector_aliased_column, read_vector_subset
 from geofuse.vision import get_best_device

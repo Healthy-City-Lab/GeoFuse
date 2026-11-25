@@ -277,9 +277,11 @@ class SubprocessPayloadTests(unittest.TestCase):
     """What the executor sends is what the child entry points take."""
 
     def test_chains_reach_the_child(self):
+        import importlib
         import inspect
         from types import SimpleNamespace
 
+        from geofuse.jobs.subprocess_runner import RUNNERS
         from geofuse.persistence.job_executor import JobExecutor
 
         chains = [{"name": "g01", "steps": ["focal:mean:250", "temporal:mean"]}]
@@ -323,7 +325,11 @@ class SubprocessPayloadTests(unittest.TestCase):
         for target, payload in sent:
             params = inspect.signature(target).parameters
             self.assertLessEqual(set(payload), set(params), target.__name__)
-            self.assertEqual(payload["chains"], chains)
+            module, name = RUNNERS[payload["job_type"]]
+            runner = getattr(importlib.import_module(module), name)
+            params = inspect.signature(runner).parameters
+            self.assertLessEqual(set(payload["run_kwargs"]), set(params), name)
+            self.assertEqual(payload["run_kwargs"]["chains"], chains)
 
 
 if __name__ == "__main__":

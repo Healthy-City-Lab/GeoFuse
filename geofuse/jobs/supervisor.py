@@ -293,7 +293,7 @@ class Supervisor:
         self._write(
             job_id,
             status=status,
-            paused=bool(rec.pause_event.is_set()) and status == "running",
+            paused=rec.paused,
             progress=float(rec.progress),
             text=rec.status_text,
             stage_ledger=rec.stage_ledger,

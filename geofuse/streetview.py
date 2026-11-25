@@ -14,11 +14,11 @@ EXIF-writing modules.
 
 Public surface
 --------------
-``find_panorama`` / ``find_panorama_async``
+``find_panorama_async``
     The nearest panorama within a radius (from Google's coverage tiles, then
     its metadata), as a :class:`StreetViewPanorama` or ``None``.
 
-``get_panorama`` / ``get_panorama_async``
+``get_panorama_async``
     Download tiles in parallel and return a stitched PIL image.
 
 ``find_panorama_api_async`` / ``get_panorama_api_async``
@@ -43,7 +43,6 @@ from decimal import Decimal
 from enum import Enum
 
 import aiohttp
-import requests
 from PIL import Image
 
 # ────────────────────────────────────────────────────────────────────
@@ -568,43 +567,6 @@ def _parse_pano_message(msg) -> StreetViewPanorama:
     )
 
 
-def find_panorama(
-    lat: float,
-    lon: float,
-    radius: float = 50.0,
-    locale: str = "en",
-    search_third_party: bool = False,
-    session: requests.Session | None = None,
-    timeout: float | None = None,
-) -> StreetViewPanorama | None:
-    """The nearest Street View panorama within ``radius`` metres, or ``None``.
-
-    Raises :class:`RateLimitedError` when Google throttles, so a caller can
-    back off instead of mistaking the throttle for "no coverage",
-    :class:`UnexpectedAnswer` when an endpoint answers a page instead of data,
-    and :class:`ServiceRetired` when its data is no longer in the expected
-    form.
-    """
-    requester = session if session is not None else requests
-
-    def get(url: str) -> str:
-        resp = requester.get(url, headers=_PHOTOMETA_HEADERS, timeout=timeout)
-        if resp.status_code in _RATE_LIMIT_STATUSES:
-            raise RateLimitedError(resp.status_code, url)
-        return resp.text
-
-    tiles = []
-    for xy in _tiles_around(lat, lon, radius):
-        if xy not in _TILES:
-            text = get(_COVERAGE_URL.format(x=xy[0], y=xy[1]))
-            _remember(xy, _parse_coverage_tile(text))
-        tiles.append(_TILES[xy])
-    panoid = _nearest(tiles, lat, lon, radius, search_third_party)
-    if panoid is None:
-        return None
-    return _parse_metadata(get(_metadata_url(panoid, locale)))
-
-
 async def _get_text(session: aiohttp.ClientSession, url: str) -> str:
     async with session.get(url, headers=_PHOTOMETA_HEADERS) as resp:
         if resp.status in _RATE_LIMIT_STATUSES:
@@ -643,8 +605,15 @@ async def find_panorama_async(
     locale: str = "en",
     search_third_party: bool = False,
 ) -> StreetViewPanorama | None:
-    """Async variant of :func:`find_panorama`; concurrent searches share each
-    coverage tile request."""
+    """The nearest Street View panorama within ``radius`` metres, or ``None``.
+
+    Concurrent searches share each coverage tile request. Raises
+    :class:`RateLimitedError` when Google throttles, so a caller can back off
+    instead of mistaking the throttle for "no coverage",
+    :class:`UnexpectedAnswer` when an endpoint answers a page instead of data,
+    and :class:`ServiceRetired` when its data is no longer in the expected
+    form.
+    """
     tiles = [
         await _coverage_tile_async(session, xy)
         for xy in _tiles_around(lat, lon, radius)
@@ -707,43 +676,6 @@ def _stitch_tiles(
     return panorama
 
 
-def get_panorama(
-    pano: StreetViewPanorama,
-    zoom: int = 5,
-    session: requests.Session | None = None,
-) -> Image.Image:
-    """Synchronously download every tile and return a stitched PIL image."""
-    requester = session if session is not None else requests
-
-    if pano.is_third_party:
-        size = pano.image_sizes[_validate_zoom(pano, zoom)]
-        url = _THIRD_PARTY_URL.format(w=size.x, h=size.y, panoid=pano.id)
-        resp = requester.get(url, headers=_TILE_HEADERS)
-        if resp.status_code in _RATE_LIMIT_STATUSES:
-            raise RateLimitedError(resp.status_code, url)
-        resp.raise_for_status()
-        return Image.open(io.BytesIO(resp.content))
-
-    zoom = _validate_zoom(pano, zoom)
-    tile_list = _generate_tile_list(pano, zoom)
-
-    tile_data: dict = {}
-    for t in tile_list:
-        resp = requester.get(t.url, headers=_TILE_HEADERS)
-        if resp.status_code in _RATE_LIMIT_STATUSES:
-            raise RateLimitedError(resp.status_code, t.url)
-        resp.raise_for_status()
-        tile_data[(t.x, t.y)] = resp.content
-
-    return _stitch_tiles(
-        tile_data,
-        pano.image_sizes[zoom].x,
-        pano.image_sizes[zoom].y,
-        pano.tile_size.x,
-        pano.tile_size.y,
-    )
-
-
 async def _fetch_tiles(pano: StreetViewPanorama, zoom: int, fetch) -> Image.Image:
     """Every tile of ``pano`` at ``zoom`` through ``fetch(tile)``, stitched."""
     tile_list = _generate_tile_list(pano, zoom)
@@ -763,7 +695,7 @@ async def get_panorama_async(
     session: aiohttp.ClientSession,
     zoom: int = 5,
 ) -> Image.Image:
-    """Async variant of :func:`get_panorama` — tiles fetch in parallel."""
+    """Every tile of ``pano`` at ``zoom``, fetched in parallel and stitched."""
     if pano.is_third_party:
         size = pano.image_sizes[_validate_zoom(pano, zoom)]
         url = _THIRD_PARTY_URL.format(w=size.x, h=size.y, panoid=pano.id)
@@ -774,25 +706,15 @@ async def get_panorama_async(
             return Image.open(io.BytesIO(await resp.read()))
 
     zoom = _validate_zoom(pano, zoom)
-    tile_list = _generate_tile_list(pano, zoom)
 
-    async def _fetch(t: Tile) -> tuple[int, int, bytes]:
+    async def fetch(t: Tile) -> bytes:
         async with session.get(t.url, headers=_TILE_HEADERS) as resp:
             if resp.status in _RATE_LIMIT_STATUSES:
                 raise RateLimitedError(resp.status, t.url)
             resp.raise_for_status()
-            return t.x, t.y, await resp.read()
+            return await resp.read()
 
-    results = await asyncio.gather(*(_fetch(t) for t in tile_list))
-    tile_data = {(x, y): data for x, y, data in results}
-
-    return _stitch_tiles(
-        tile_data,
-        pano.image_sizes[zoom].x,
-        pano.image_sizes[zoom].y,
-        pano.tile_size.x,
-        pano.tile_size.y,
-    )
+    return await _fetch_tiles(pano, zoom, fetch)
 
 
 # ────────────────────────────────────────────────────────────────────

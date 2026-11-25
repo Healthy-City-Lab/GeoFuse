@@ -97,7 +97,13 @@ def read_json(path: str | os.PathLike, default: Any = None) -> Any:
 
 @dataclass
 class Job:
-    """One job as clients see it: its spec, its status, its folder."""
+    """One job as clients see it: its spec, its status, its folder.
+
+    It is read through the same names as the GUI's
+    :class:`~geofuse.persistence.job_store.JobRecord`: ``state``,
+    ``shown_state``, ``paused``, ``progress``, ``status_text``, ``error`` and
+    ``output_paths``.
+    """
 
     id: str
     spec: dict
@@ -111,6 +117,31 @@ class Job:
     @property
     def name(self) -> str:
         return str(self.spec.get("name") or self.id)
+
+    @property
+    def paused(self) -> bool:
+        return bool(self.status.get("paused")) and self.state in ACTIVE
+
+    @property
+    def shown_state(self) -> str:
+        """The status, or ``paused`` for an active job that holds."""
+        return "paused" if self.paused else self.state
+
+    @property
+    def progress(self) -> float:
+        return float(self.status.get("progress") or 0)
+
+    @property
+    def status_text(self) -> str:
+        return str(self.status.get("text") or "")
+
+    @property
+    def error(self) -> str | None:
+        return self.status.get("error")
+
+    @property
+    def output_paths(self) -> list:
+        return list(self.status.get("outputs") or [])
 
 
 class StateDir:

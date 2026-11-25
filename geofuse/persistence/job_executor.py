@@ -15,7 +15,6 @@ import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
 
 from geofuse.logger import bind_job_log_buffer, unbind_job_log_buffer
 from geofuse.persistence.job_store import JobRecord, JobStore
@@ -38,59 +37,6 @@ def _trim_ndvi_dataset_for_subprocess(dataset_data: dict) -> dict:
     if "type" in dataset_data:
         out["type"] = dataset_data["type"]
     return out
-
-
-@dataclass
-class JobContext:
-    """Handle a runner uses to publish progress and check for cancellation.
-
-    Runners never touch the ``JobStore`` directly — everything flows through
-    this object so the executor can stay in control of state transitions.
-    """
-
-    job_id: str
-    store: JobStore
-    cancel_event: threading.Event
-    pause_event: threading.Event | None = None
-
-    def is_cancelled(self) -> bool:
-        return self.cancel_event.is_set()
-
-    def is_paused(self) -> bool:
-        return bool(self.pause_event is not None and self.pause_event.is_set())
-
-    def wait_while_paused(self, poll_s: float = 0.25) -> None:
-        """Block at a safe point while the job is paused.
-
-        Returns as soon as the job is resumed or cancelled, so nothing already
-        queued is dropped — the caller simply continues with the next item.
-        """
-        if self.pause_event is None:
-            return
-        while self.pause_event.is_set() and not self.cancel_event.is_set():
-            self.heartbeat()
-            time.sleep(poll_s)
-
-    def progress(
-        self,
-        value: float | None = None,
-        status_text: str | None = None,
-        **extra,
-    ) -> None:
-        self.store.update_progress(
-            self.job_id, progress=value, status_text=status_text, **extra
-        )
-
-    def heartbeat(self) -> None:
-        self.store.heartbeat(self.job_id)
-
-    def set_extra(self, **kwargs) -> None:
-        """Stash live, non-persisted values (engine handles, GeoDataFrames) on the record."""
-        self.store.update_progress(self.job_id, **kwargs)
-
-    def update_stage_ledger(self, ledger: dict) -> None:
-        """Persist the job's staged-resume ledger (see geofuse.jobs.stage_ledger)."""
-        self.store.update_stage_ledger(self.job_id, ledger)
 
 
 class JobExecutor:
@@ -312,6 +258,29 @@ class JobExecutor:
     # Engine wrappers around ``submit_subprocess_job``
     # ────────────────────────────────────────────────────────────
 
+    def _submit(
+        self,
+        record: JobRecord,
+        job_type: str,
+        run_kwargs: dict,
+        process_name: str,
+        pano_cache_db_path: str | None = None,
+    ) -> Future:
+        """Run ``job_type``'s runner with ``run_kwargs`` in a fresh child
+        (:func:`geofuse.jobs.subprocess_runner.run_child`)."""
+        from geofuse.jobs.subprocess_runner import run_child
+
+        child_kwargs = {"job_id": record.id, "job_type": job_type}
+        child_kwargs["run_kwargs"] = run_kwargs
+        if pano_cache_db_path is not None:
+            child_kwargs["pano_cache_db_path"] = pano_cache_db_path
+        return self.submit_subprocess_job(
+            record,
+            run_child,
+            child_kwargs,
+            process_name=f"{process_name}-{record.id}",
+        )
+
     def submit_gvi_subprocess(
         self,
         record: JobRecord,
@@ -326,30 +295,58 @@ class JobExecutor:
         save_gpkg: bool,
         pano_cache_db_path: str,
     ) -> Future:
-        """Run a GVI job in a fresh subprocess. See :meth:`submit_subprocess_job`."""
-        from geofuse.jobs.subprocess_runner import run_gvi_child
+        """Run a GVI job in a fresh subprocess. See :meth:`submit_subprocess_job`.
 
-        # Strip the parent-only PanoCache before pickling; the child reopens
-        # its own from ``pano_cache_db_path``.
-        shippable = {k: v for k, v in dataset_data.items() if k != "cache_ref"}
+        The parent-only ``PanoCache`` is stripped before pickling; the child
+        reopens its own from ``pano_cache_db_path``."""
+        kwargs = {
+            "fname": fname,
+            "dataset_data": _without_cache(dataset_data),
+            "init_args": init_args,
+            "run_args": run_args,
+            "output_dir": output_dir,
+            "save_geotiff": save_geotiff,
+            "save_geojson": save_geojson,
+            "save_gpkg": save_gpkg,
+        }
+        return self._submit(record, "gvi", kwargs, "gvi-child", pano_cache_db_path)
 
-        return self.submit_subprocess_job(
-            record,
-            run_gvi_child,
-            {
-                "job_id": record.id,
-                "fname": fname,
-                "dataset_data": shippable,
-                "init_args": init_args,
-                "run_args": run_args,
-                "output_dir": output_dir,
-                "save_geotiff": save_geotiff,
-                "save_geojson": save_geojson,
-                "save_gpkg": save_gpkg,
-                "pano_cache_db_path": pano_cache_db_path,
-            },
-            process_name=f"gvi-child-{record.id}",
+    def submit_gvi_column_subprocess(
+        self,
+        record: JobRecord,
+        *,
+        fname: str,
+        dataset_data: dict,
+        date_column: str,
+        init_args: dict,
+        run_args: dict,
+        output_dir: str,
+        save_geotiff: bool,
+        save_geojson: bool,
+        save_gpkg: bool,
+        pano_cache_db_path: str,
+    ) -> Future:
+        """Run a per-year GVI (date-column) job in a fresh subprocess."""
+        kwargs = {
+            "fname": fname,
+            "dataset_data": _without_cache(dataset_data),
+            "date_column": date_column,
+            "init_args": init_args,
+            "run_args": run_args,
+            "output_dir": output_dir,
+            "save_geotiff": save_geotiff,
+            "save_geojson": save_geojson,
+            "save_gpkg": save_gpkg,
+        }
+        return self._submit(
+            record, "gvi_column", kwargs, "gvi-col-child", pano_cache_db_path
         )
+
+    def submit_gvi_merge_subprocess(self, record: JobRecord, **run_kwargs) -> Future:
+        """Merge a sharded GVI run in a fresh subprocess (see
+        :func:`geofuse.jobs.gvi_shards.run_gvi_merge` for the arguments)."""
+        run_kwargs["dataset_data"] = _without_cache(run_kwargs.pop("dataset_data"))
+        return self._submit(record, "gvi_merge", run_kwargs, "gvi-merge-child")
 
     def submit_fusion_subprocess(
         self,
@@ -361,19 +358,11 @@ class JobExecutor:
         Isolates the GIL-bound discovery search + reporting from the
         Streamlit render loop. All of ``run_fusion``'s arguments are
         JSON-persisted run config, so ``run_kwargs`` pickles cleanly across the
-        spawn boundary now that the engine class is imported inside the runner
-        rather than passed in. Stage-ledger updates ride the wire protocol's
+        spawn boundary. Stage-ledger updates ride the wire protocol's
         ``MSG_STAGE_LEDGER`` message; ``cancel_check`` works unchanged via the
         bridged ``mp.Event``.
         """
-        from geofuse.jobs.subprocess_runner import run_fusion_child
-
-        return self.submit_subprocess_job(
-            record,
-            run_fusion_child,
-            {"job_id": record.id, "run_kwargs": run_kwargs},
-            process_name=f"fusion-child-{record.id}",
-        )
+        return self._submit(record, "fusion", run_kwargs, "fusion-child")
 
     def submit_ndvi_subprocess(
         self,
@@ -409,43 +398,13 @@ class JobExecutor:
         Streamlit GIL. See :meth:`submit_subprocess_job` for the watcher
         contract.
         """
-        from geofuse.jobs.subprocess_runner import run_ndvi_child
-
-        # The child only needs the raw study-area GeoDataFrame. Stripping the
-        # stale ``results`` / ``meta`` from a prior scan avoids pickling
-        # potentially large GDFs into the spawn payload.
-        shippable = _trim_ndvi_dataset_for_subprocess(dataset_data)
-        return self.submit_subprocess_job(
-            record,
-            run_ndvi_child,
-            {
-                "job_id": record.id,
-                "fname": fname,
-                "dataset_data": shippable,
-                "start_date": start_date,
-                "end_date": end_date,
-                "cloud_pct": cloud_pct,
-                "resolution": resolution,
-                "buffer_m": buffer_m,
-                "output_name": output_name,
-                "output_dir": output_dir,
-                "save_geotiff": save_geotiff,
-                "save_geojson": save_geojson,
-                "save_gpkg": save_gpkg,
-                "save_cluster_tiles": save_cluster_tiles,
-                "satellite": satellite,
-                "coverage_rescue": coverage_rescue,
-                "temporal_reducers": tuple(temporal_reducers),
-                "water_mask": bool(water_mask),
-                "cloud_handling": str(cloud_handling),
-                "reflectance": str(reflectance),
-                "substitute_2012": bool(substitute_2012),
-                "preset": preset,
-                "ee_project": ee_project,
-                "chains": [dict(c) for c in chains] if chains else None,
-            },
-            process_name=f"ndvi-child-{record.id}",
-        )
+        kwargs = {
+            "start_date": start_date,
+            "end_date": end_date,
+            "output_name": output_name,
+            **_ndvi_common(locals()),
+        }
+        return self._submit(record, "ndvi", kwargs, "ndvi-child")
 
     def submit_ndvi_column_subprocess(
         self,
@@ -476,92 +435,45 @@ class JobExecutor:
         chains: Sequence[Mapping] | None = None,
     ) -> Future:
         """Run a per-year NDVI (date-column) job in a fresh subprocess."""
-        from geofuse.jobs.subprocess_runner import run_ndvi_column_child
-
-        shippable = _trim_ndvi_dataset_for_subprocess(dataset_data)
-        return self.submit_subprocess_job(
-            record,
-            run_ndvi_column_child,
-            {
-                "job_id": record.id,
-                "fname": fname,
-                "dataset_data": shippable,
-                "date_column": date_column,
-                "season_start_month": season_start_month,
-                "season_end_month": season_end_month,
-                "cloud_pct": cloud_pct,
-                "resolution": resolution,
-                "buffer_m": buffer_m,
-                "output_dir": output_dir,
-                "save_geotiff": save_geotiff,
-                "save_geojson": save_geojson,
-                "save_gpkg": save_gpkg,
-                "save_cluster_tiles": save_cluster_tiles,
-                "satellite": satellite,
-                "coverage_rescue": coverage_rescue,
-                "temporal_reducers": tuple(temporal_reducers),
-                "water_mask": bool(water_mask),
-                "cloud_handling": str(cloud_handling),
-                "reflectance": str(reflectance),
-                "substitute_2012": bool(substitute_2012),
-                "preset": preset,
-                "ee_project": ee_project,
-                "chains": [dict(c) for c in chains] if chains else None,
-            },
-            process_name=f"ndvi-col-child-{record.id}",
-        )
-
-    def submit_gvi_column_subprocess(
-        self,
-        record: JobRecord,
-        *,
-        fname: str,
-        dataset_data: dict,
-        date_column: str,
-        init_args: dict,
-        run_args: dict,
-        output_dir: str,
-        save_geotiff: bool,
-        save_geojson: bool,
-        save_gpkg: bool,
-        pano_cache_db_path: str,
-    ) -> Future:
-        """Run a per-year GVI (date-column) job in a fresh subprocess."""
-        from geofuse.jobs.subprocess_runner import run_gvi_column_child
-
-        shippable = {k: v for k, v in dataset_data.items() if k != "cache_ref"}
-        return self.submit_subprocess_job(
-            record,
-            run_gvi_column_child,
-            {
-                "job_id": record.id,
-                "fname": fname,
-                "dataset_data": shippable,
-                "date_column": date_column,
-                "init_args": init_args,
-                "run_args": run_args,
-                "output_dir": output_dir,
-                "save_geotiff": save_geotiff,
-                "save_geojson": save_geojson,
-                "save_gpkg": save_gpkg,
-                "pano_cache_db_path": pano_cache_db_path,
-            },
-            process_name=f"gvi-col-child-{record.id}",
-        )
-
-    def submit_gvi_merge_subprocess(self, record: JobRecord, **run_kwargs) -> Future:
-        """Merge a sharded GVI run in a fresh subprocess (see
-        :func:`geofuse.jobs.gvi_shards.run_gvi_merge` for the arguments)."""
-        from geofuse.jobs.subprocess_runner import run_gvi_merge_child
-
-        data = run_kwargs.pop("dataset_data")
-        run_kwargs["dataset_data"] = {k: v for k, v in data.items() if k != "cache_ref"}
-        return self.submit_subprocess_job(
-            record,
-            run_gvi_merge_child,
-            {"job_id": record.id, "run_kwargs": run_kwargs},
-            process_name=f"gvi-merge-child-{record.id}",
-        )
+        kwargs = {
+            "date_column": date_column,
+            "season_start_month": season_start_month,
+            "season_end_month": season_end_month,
+            **_ndvi_common(locals()),
+        }
+        return self._submit(record, "ndvi_column", kwargs, "ndvi-col-child")
 
     def shutdown(self, wait: bool = True) -> None:
         self._pool.shutdown(wait=wait, cancel_futures=True)
+
+
+def _without_cache(dataset_data: dict) -> dict:
+    """``dataset_data`` without the parent's ``PanoCache`` handle."""
+    return {k: v for k, v in dataset_data.items() if k != "cache_ref"}
+
+
+def _ndvi_common(args: dict) -> dict:
+    """The arguments both NDVI runners take, from a wrapper's ``locals()``."""
+    chains = args["chains"]
+    return {
+        "fname": args["fname"],
+        "dataset_data": _trim_ndvi_dataset_for_subprocess(args["dataset_data"]),
+        "cloud_pct": args["cloud_pct"],
+        "resolution": args["resolution"],
+        "buffer_m": args["buffer_m"],
+        "output_dir": args["output_dir"],
+        "save_geotiff": args["save_geotiff"],
+        "save_geojson": args["save_geojson"],
+        "save_gpkg": args["save_gpkg"],
+        "save_cluster_tiles": args["save_cluster_tiles"],
+        "satellite": args["satellite"],
+        "coverage_rescue": args["coverage_rescue"],
+        "temporal_reducers": tuple(args["temporal_reducers"]),
+        "water_mask": bool(args["water_mask"]),
+        "cloud_handling": str(args["cloud_handling"]),
+        "reflectance": str(args["reflectance"]),
+        "substitute_2012": bool(args["substitute_2012"]),
+        "preset": args["preset"],
+        "ee_project": args["ee_project"],
+        "chains": [dict(c) for c in chains] if chains else None,
+    }
