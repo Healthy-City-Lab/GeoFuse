@@ -25,32 +25,9 @@ from geofuse.fusion import MetricFusionEngine
 from geofuse.jobs import plans, runners
 
 
-def _fingerprint(**extra) -> str:
-    return runners._fusion_config_fingerprint(
-        buffer_meters=300.0,
-        gvi_buffer_min_m=100.0,
-        gvi_buffer_max_m=300.0,
-        gvi_buffer_step_m=100.0,
-        ndvi_buffer_min_m=100.0,
-        ndvi_buffer_max_m=300.0,
-        ndvi_buffer_step_m=100.0,
-        cgi_formula="weighted_average",
-        covariate_columns=["age"],
-        whole_grid_scaling=True,
-        cgi_grid_spacing_m=50,
-        area_balanced_split=False,
-        test_size=0.25,
-        **extra,
-    )
-
-
 class TestSplitSeedSetting(unittest.TestCase):
     def test_the_default_is_the_previous_fixed_seed(self):
         self.assertEqual(settings.defaults("fusion")["split_seed"], 42)
-
-    def test_only_another_seed_changes_the_fingerprint(self):
-        self.assertEqual(_fingerprint(), _fingerprint(split_seed=42))
-        self.assertNotEqual(_fingerprint(), _fingerprint(split_seed=7))
 
     def test_a_run_file_seed_reaches_the_run(self):
         from test_fusion_run import _write_study

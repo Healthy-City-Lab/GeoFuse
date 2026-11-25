@@ -683,9 +683,6 @@ class TestCommandLine(unittest.TestCase):
             text,
         )
         self.assertIn("basis df_exposure_ic df cgi 3, exposure 2", text)
-        old = {"test_results": {"spatial_adjustment": {"method": "ks_aic"}}}
-        lines = results.summary("y", old, Path("."))
-        self.assertIn("  Spatial adjust   ks_aic: in the scores", lines)
 
 
 if __name__ == "__main__":

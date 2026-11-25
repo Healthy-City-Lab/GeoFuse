@@ -907,8 +907,6 @@ def fusion_run_config(spec: JobSpec) -> dict[str, Any]:
 
     s, o = spec.settings, spec.options
     vector, polygon = o["vector"], o["polygon"]
-    # A spec recorded before the select setting existed has no
-    # ``spatial_adjust_select``: its method is mapped to what it computed.
     adjust, select = _settings.spatial_method_pair(
         s["spatial_adjust_method"] if vector else "none",
         s.get("spatial_adjust_select"),
@@ -968,7 +966,6 @@ def fusion_run_config(spec: JobSpec) -> dict[str, Any]:
         "residualize_spline_df": int(s["residualize_spline_df"]),
         "residualize_spline_min_unique": int(s["residualize_spline_min_unique"]),
         "exposure_response_spline_df": int(s["exposure_response_spline_df"]),
-        "search_scoring_method": s["search_scoring_method"],
         "ndvi_start_date": _FUSION_NDVI_WINDOW[0],
         "ndvi_end_date": _FUSION_NDVI_WINDOW[1],
         "ndvi_project_id": None,

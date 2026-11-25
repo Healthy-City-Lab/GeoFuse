@@ -395,7 +395,6 @@ _FUSION_RUN_CONFIG_KEYS: tuple[str, ...] = (
     "residualize_method",
     "residualize_spline_df",
     "residualize_spline_min_unique",
-    "search_scoring_method",
     "ndvi_start_date",
     "ndvi_end_date",
     "ndvi_project_id",
@@ -719,7 +718,6 @@ _FUSION_PARAM_TO_WIDGET: dict[str, str] = {
     "residualize_spline_min_unique": "fusion_residualize_spline_min_unique",
     "exposure_response_spline_df": "fusion_exposure_response_spline_df",
     "categorical_missing": "fusion_categorical_missing",
-    "search_scoring_method": "fusion_search_scoring_method",
     "test_size": "fusion_test_size",
     "split_seed": "fusion_split_seed",
     "outer_splits": "fusion_outer_splits",
@@ -862,19 +860,14 @@ def _seed_fusion_form(p: dict) -> None:
                 val = int(val)
             st.session_state[widget] = val
     st.session_state["fusion_run_standalones"] = bool(p.get("standalone_channels"))
-    # The df list is a text field; a study recorded with the older maximum
-    # comes back as the list 0 … max.
+    # The df list is a text field.
     dfs = p.get("spatial_adjust_df")
-    if dfs is None and p.get("spatial_adjust_max_df") is not None:
-        dfs = list(range(0, int(p["spatial_adjust_max_df"]) + 1))
     if dfs is not None:
         st.session_state["fusion_spatial_adjust_df"] = _df_list_text(dfs)
     scales = p.get("spatial_adjust_scale_m")
     st.session_state["fusion_spatial_adjust_scale_m"] = (
         _df_list_text(scales) if scales else ""
     )
-    # A study recorded before the select setting existed names its method the
-    # older way; it comes back as what it computed.
     if p.get("spatial_adjust_method") is not None:
         method, select = _gf_settings.spatial_method_pair(
             p["spatial_adjust_method"],
@@ -2204,7 +2197,6 @@ def _render_study_details_panel(
     decline_exposure_change = False
     include_wave_fixed_effects = True
     area_id_col = None
-    search_scoring_method = "mom_em3"
     if is_longitudinal:
         _target_keys = list(_FS["association_target"].choices)
         _target_labels = {
@@ -2305,35 +2297,6 @@ def _render_study_details_panel(
                     "per-wave greenery that varies over time."
                 ),
             )
-        _ssm_keys = list(_FS["search_scoring_method"].choices)
-        _ssm_labels = {
-            "mom_em3": "Method of Moments + 3 EM steps",
-            "mom_em1": "Method of Moments + 1 EM step",
-            "mom": "Method of Moments",
-            "exact": "Exact Mixed Linear Model (per trial)",
-        }
-        _default(
-            "fusion_search_scoring_method",
-            _fs_default("search_scoring_method"),
-            _ssm_keys,
-        )
-        search_scoring_method = st.selectbox(
-            "Trial scoring method",
-            options=_ssm_keys,
-            format_func=lambda k: _ssm_labels[k],
-            key="fusion_search_scoring_method",
-            help=(
-                "How each trial's mixed-model variance components are estimated "
-                "while searching. Method of Moments is the fastest; adding "
-                "Expectation-Maximization steps refines the estimate toward the "
-                "full model at a small extra cost. More steps mean closer "
-                "agreement with the exact fit and less trial-score inflation; "
-                "fewer steps are faster. Exact Mixed Linear Model fits the full "
-                "model on every trial — most faithful but far slower. The "
-                "winning configuration is always re-fit exactly for the "
-                "reported results."
-            ),
-        )
 
     # ────────────────────────────────────────────────────────────
     # Resume + standalones
@@ -3192,7 +3155,6 @@ def _render_study_details_panel(
         "residualize_spline_df": int(residualize_spline_df),
         "residualize_spline_min_unique": int(residualize_spline_min_unique),
         "exposure_response_spline_df": int(exposure_response_spline_df),
-        "search_scoring_method": str(search_scoring_method),
         "test_size": float(test_size),
         "split_seed": int(split_seed),
         "n_bins": int(n_bins),
@@ -4428,15 +4390,8 @@ def _weight_key_label(key: str) -> str:
 
 
 def _channel_stat(params: dict, channel: str) -> tuple:
-    """``(stat, percentile)`` a channel was aggregated with.
-
-    Each channel records its own; runs recorded before that hold one shared
-    street-view statistic.
-    """
-    shared = "ndvi" if channel == "ndvi" else "streetview"
-    stat = params.get(f"{channel}_stat", params.get(f"{shared}_stat"))
-    pct = params.get(f"{channel}_percentile", params.get(f"{shared}_percentile"))
-    return stat, pct
+    """``(stat, percentile)`` a channel was aggregated with."""
+    return params.get(f"{channel}_stat"), params.get(f"{channel}_percentile")
 
 
 def _agg_label(stat: str | None, percentile: int | float | None) -> str:
@@ -5562,42 +5517,23 @@ def _render_study_detail(
 
     # ── Winning params ──────────────────────────────────────────
     if is_cgi:
-        if not formula.power_keys:
-            st.markdown("**Composite weights (raw channel units)**")
-            st.caption(
-                "Shares of the mix of raw channel values the composite and the "
-                "map are built from. A channel's influence on the index is its "
-                "posterior weight."
+        st.markdown("**Composite weights (raw channel units)**")
+        st.caption(
+            "Shares of the mix of raw channel values the composite and the "
+            "map are built from. A channel's influence on the index is its "
+            "posterior weight."
+        )
+        weight_cols = st.columns(len(formula.weight_keys))
+        total_weight = sum(float(final_params.get(k, 0)) for k in formula.weight_keys)
+        for col, key in zip(weight_cols, formula.weight_keys, strict=True):
+            label = _weight_key_label(key)
+            pct = (
+                100.0 * float(final_params.get(key, 0)) / total_weight
+                if total_weight > 0
+                else 0.0
             )
-            weight_cols = st.columns(len(formula.weight_keys))
-            total_weight = sum(
-                float(final_params.get(k, 0)) for k in formula.weight_keys
-            )
-            for col, key in zip(weight_cols, formula.weight_keys, strict=True):
-                label = _weight_key_label(key)
-                pct = (
-                    100.0 * float(final_params.get(key, 0)) / total_weight
-                    if total_weight > 0
-                    else 0.0
-                )
-                with col:
-                    st.metric(label, f"{pct:.1f}%")
-        else:
-            st.markdown("**Weights and powers (posterior mean)**")
-            all_keys = list(formula.weight_keys) + list(formula.power_keys)
-            groups = [all_keys[i : i + 3] for i in range(0, len(all_keys), 3)]
-            for group in groups:
-                cols = st.columns(len(group))
-                for col, key in zip(cols, group, strict=True):
-                    val = float(final_params.get(key, 0))
-                    if key in formula.power_keys:
-                        pretty = key.removesuffix("_power").upper() + " power"
-                        with col:
-                            st.metric(pretty, f"{val:.2f}")
-                    else:
-                        pretty = key.removeprefix("w_").replace("_", "·").upper() + " %"
-                        with col:
-                            st.metric(pretty, f"{val:.1f}")
+            with col:
+                st.metric(label, f"{pct:.1f}%")
 
         # Only the channels this formula consumes.
         channels = _cgi_formulas.formula_channels(formula.name)
@@ -6980,9 +6916,6 @@ def render(output_dir: str) -> None:
     whole_grid_scaling_param = bool(study_state.get("whole_grid_scaling", False))
     area_balanced_split_param = bool(study_state.get("area_balanced_split", False))
     residualize_method_param = str(study_state.get("residualize_method", "linear"))
-    search_scoring_method_param = str(
-        study_state.get("search_scoring_method", "mom_em3")
-    )
     spatial_adjust_method_param = str(study_state.get("spatial_adjust_method", "none"))
     spatial_adjust_df_param = study_state.get("spatial_adjust_df")
     if spatial_adjust_df_param is None:
@@ -7385,7 +7318,6 @@ def render(output_dir: str) -> None:
                         "exposure_response_spline_df",
                     )
                 },
-                "search_scoring_method": search_scoring_method_param,
                 "ndvi_start_date": ndvi_auto_start.isoformat(),
                 "ndvi_end_date": ndvi_auto_end.isoformat(),
                 "ndvi_project_id": None,

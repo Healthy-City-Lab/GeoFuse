@@ -438,8 +438,7 @@ def score_gee_logit(
 ):
     """Full GEE logistic fit with the greenery term in the design.
 
-    The reference implementation the fast path is checked against, and what
-    ``search_scoring_method="exact"`` selects.
+    The scorer every panel trial and report uses.
     """
     from scipy import stats
 

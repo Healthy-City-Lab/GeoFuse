@@ -318,8 +318,10 @@ def _write_gvi_outputs(
     res_df = gpd.GeoDataFrame(accumulated, crs=processed_crs)
     status = [c for c in (CAPTURE_STATUS_KEY, WINDOW_MISS_KEY) if c in res_df.columns]
     res_df = res_df.drop(columns=status)
+    # Rows in sampling-point order, whatever order the pipeline finished them.
     if "orig_index" in res_df.columns:
         res_df.set_index("orig_index", inplace=True)
+        res_df.sort_index(inplace=True, kind="stable")
         res_df.index.name = None
     if res_df.crs is None:
         res_df = res_df.set_crs("EPSG:4326")
@@ -1612,19 +1614,10 @@ def _build_fusion_study_name(
     return _STUDY_NAME_UNSAFE.sub("_", raw).strip("_") or "fusion_study"
 
 
-def _spatial_df_list(
-    spatial_adjust_df: "list[int] | None", spatial_adjust_max_df: "int | None"
-) -> list[int]:
-    """The df list a run compares: the older ``max_df`` N as ``0 … N``, else
-    ``spatial_adjust_df``, else the default list."""
+def _spatial_df_list(spatial_adjust_df: "list[int] | None") -> list[int]:
+    """The df list a run compares: ``spatial_adjust_df``, else the default."""
     from geofuse import spatial_basis
 
-    if spatial_adjust_max_df is not None:
-        if spatial_adjust_df is not None:
-            raise ValueError(
-                "Give spatial_adjust_df or the older spatial_adjust_max_df, not both."
-            )
-        return list(range(0, max(1, int(spatial_adjust_max_df)) + 1))
     if spatial_adjust_df is not None:
         return sorted({int(d) for d in spatial_adjust_df})
     return list(spatial_basis.DEFAULT_DF_CANDIDATES)
@@ -1637,192 +1630,6 @@ def _spatial_scale_list(value: "list[float] | float | None") -> list[float]:
         return []
     values = value if isinstance(value, list | tuple) else [value]
     return list(dict.fromkeys(float(v) for v in values))
-
-
-def _non_default_options(values: dict) -> dict:
-    """``values`` without the smoothing settings at the engine's defaults."""
-    from geofuse import exposure_response, objective_scoring, spatial_basis
-
-    defaults = {
-        "spatial_adjust_criterion": spatial_basis.CRITERIA[0],
-        "spatial_adjust_neighbours": spatial_basis.DEFAULT_NEIGHBOURS,
-        "spatial_adjust_knots_min": spatial_basis.DEFAULT_KNOTS_MIN,
-        "spatial_adjust_knots_max": spatial_basis.DEFAULT_KNOTS_MAX,
-        "residualize_spline_df": objective_scoring.SPLINE_DF,
-        "residualize_spline_min_unique": objective_scoring.SPLINE_MIN_UNIQUE,
-        "exposure_response_spline_df": exposure_response.SPLINE_DF,
-    }
-    return {k: v for k, v in values.items() if v != defaults[k]}
-
-
-def _fingerprint_spelling(method: str, select: str | None, tune_method: str) -> str:
-    """The adjustment as the search fingerprint spells it.
-
-    A basis adjustment keeps the names it had before the methods were named
-    by what they compute (``ks_aic`` when the outcome model picks the df,
-    ``spatial_plus`` otherwise), so earlier runs keep their hash. Spatial+
-    reaches only the reports, so it leaves the search's hash alone unless it
-    also residualizes the search inputs.
-    """
-    if method == "basis":
-        return "ks_aic" if select == "df_outcome_ic" else "spatial_plus"
-    if method == "spatial_plus" and tune_method == "spatial_plus_inputs":
-        return "spatial_plus_inputs"
-    return "none"
-
-
-def _fusion_config_fingerprint(
-    *,
-    buffer_meters: float,
-    gvi_buffer_min_m: float,
-    gvi_buffer_max_m: float,
-    gvi_buffer_step_m: float,
-    ndvi_buffer_min_m: float,
-    ndvi_buffer_max_m: float,
-    ndvi_buffer_step_m: float,
-    cgi_formula: str,
-    covariate_columns: list[str] | None,
-    whole_grid_scaling: bool,
-    cgi_grid_spacing_m: float | None,
-    area_balanced_split: bool,
-    test_size: float,
-    covariate_types: dict[str, str] | None = None,
-    spatial_split: bool = False,
-    spatial_block_size_m: float | None = None,
-    n_spatial_blocks: int | None = None,
-    spatial_adjust_method: str = "none",
-    spatial_adjust_max_df: int | None = None,
-    spatial_adjust_eps_m: float | None = None,
-    spatial_adjust_df: list[int] | None = None,
-    spatial_options: dict | None = None,
-    residualize_options: dict | None = None,
-    gvi_ladder_spacing: str = "linear",
-    gvi_ladder_rungs: int = 15,
-    ndvi_ladder_spacing: str = "linear",
-    ndvi_ladder_rungs: int = 15,
-    exposure_kernel: str = "none",
-    exposure_radius_m: float = 100.0,
-    exposure_plateau_m: float = 0.0,
-    exposure_sigma_m: float = 35.0,
-    gvi_min_coverage: float = 0.95,
-    drop_collinear_channels: bool = False,
-    categorical_missing: str = "drop",
-    split_seed: int = 42,
-    spatial_split_mode: str = "stripe",
-) -> str:
-    """8-char hex hash of every setting that changes the search space / split.
-
-    Anything that affects which params are suggested or which entities are
-    sampled lives here; purely cosmetic knobs (standalone toggle, bootstrap
-    counts) are excluded so they don't fragment the per-job caches.
-    ``spatial_options`` / ``residualize_options`` hold the smoothing settings
-    that differ from their defaults (:func:`_non_default_options`), so a run
-    at the defaults keeps its hash.
-    """
-    import hashlib as _hl
-
-    dfs = _spatial_df_list(spatial_adjust_df, spatial_adjust_max_df)
-    # A df list 0 … N is the older ``max_df`` N, so it keeps that hash.
-    df_text = (
-        str(dfs[-1])
-        if dfs == list(range(dfs[-1] + 1))
-        else ",".join(str(d) for d in dfs)
-    )
-
-    payload = "|".join(
-        [
-            f"bm:{buffer_meters:.1f}",
-            f"gvi:{gvi_buffer_min_m:.1f}-{gvi_buffer_max_m:.1f}@{gvi_buffer_step_m:.1f}",
-            f"ndvi:{ndvi_buffer_min_m:.1f}-{ndvi_buffer_max_m:.1f}@{ndvi_buffer_step_m:.1f}",
-            f"fmla:{cgi_formula}",
-            f"cov:{','.join(sorted(covariate_columns or []))}",
-            f"wg:{int(whole_grid_scaling)}",
-            f"grid:{cgi_grid_spacing_m if cgi_grid_spacing_m is not None else 'na'}",
-            f"ab:{int(area_balanced_split)}",
-            f"ts:{test_size:.3f}",
-            f"sp:{int(spatial_split)}",
-            f"spb:{spatial_block_size_m if spatial_block_size_m is not None else 'na'}",
-            f"spn:{n_spatial_blocks if n_spatial_blocks is not None else 'na'}",
-            # Bump when the search space / selection scheme changes so old
-            # per-job caches can't pool with a new run.
-            "sel:stabsel-cpss-v3",
-            f"gmc:{gvi_min_coverage:g}",
-        ]
-        # Dropping high-VIF channels changes the search; only appended when on.
-        + (["dvc:1"] if drop_collinear_channels else [])
-        # An exposure buffer changes every entity's cells, so it splits the
-        # cache; only appended when on so unbuffered runs keep their hash.
-        + (
-            [
-                f"exp:{exposure_kernel}@{exposure_radius_m:g}@"
-                f"{exposure_plateau_m:g}@{exposure_sigma_m:g}"
-            ]
-            if exposure_kernel != "none"
-            else []
-        )
-        # Spatial-confounding adjustment changes the objective, so it splits the
-        # cache; only appended when on so legacy runs keep their hash.
-        + (
-            [
-                f"spadj:{spatial_adjust_method}@{df_text}@"
-                f"{spatial_adjust_eps_m if spatial_adjust_eps_m is not None else 'auto'}"
-            ]
-            + [f"{k}:{v}" for k, v in sorted((spatial_options or {}).items())]
-            if spatial_adjust_method and spatial_adjust_method != "none"
-            else []
-        )
-        + [f"{k}:{v}" for k, v in sorted((residualize_options or {}).items())]
-        # Categorical covariates change the design matrix (one-hot dummies), so
-        # they split the cache; only appended when any covariate is categorical
-        # so legacy (all-numeric) runs keep their hash.
-        + (
-            [
-                "covt:"
-                + ",".join(
-                    f"{k}={v}"
-                    for k, v in sorted((covariate_types or {}).items())
-                    if str(v).lower() == "categorical"
-                )
-            ]
-            if any(
-                str(v).lower() == "categorical"
-                for v in (covariate_types or {}).values()
-            )
-            else []
-        )
-        # A missing level adds a dummy column; only appended when one can be
-        # added, so dropping runs keep their hash.
-        + (
-            [f"catna:{categorical_missing}"]
-            if categorical_missing != "drop"
-            and any(
-                str(v).lower() == "categorical"
-                for v in (covariate_types or {}).values()
-            )
-            else []
-        )
-        # A log-spaced ladder has other rungs; only appended when one is used,
-        # so linear-ladder runs keep their hash.
-        + (
-            [
-                f"lad:gvi={gvi_ladder_spacing}{int(gvi_ladder_rungs)},"
-                f"ndvi={ndvi_ladder_spacing}{int(ndvi_ladder_rungs)}"
-            ]
-            if "log" in (gvi_ladder_spacing, ndvi_ladder_spacing)
-            else []
-        )
-        # Another split seed holds out other rows; only appended when the seed
-        # is not the default, so default runs keep their hash.
-        + ([f"ss:{int(split_seed)}"] if int(split_seed) != 42 else [])
-        # Randomly drawn test blocks are another split; only appended when
-        # used, so striped runs keep their hash.
-        + (
-            [f"spm:{spatial_split_mode}"]
-            if spatial_split and spatial_split_mode != "stripe"
-            else []
-        )
-    )
-    return _hl.sha256(payload.encode()).hexdigest()[:8]
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -1945,6 +1752,25 @@ def _resolve_longitudinal_spec(
 
 # Human labels for the standalone channels surfaced in ledger stages and
 # logs. Keys match the engine's ``greenery_channel`` values.
+#: ``run_fusion`` arguments left out of the run's settings record: the files,
+#: the credentials and the job context.
+_NOT_RECORDED = frozenset(
+    {
+        "ctx",
+        "target_path",
+        "target_features_geojson",
+        "target_cleanup_dir",
+        "target_cleanup_file",
+        "veg_path",
+        "terrain_path",
+        "ndvi_path",
+        "gvi_api_key",
+        "ndvi_project_id",
+        "output_dir",
+    }
+)
+
+
 def run_fusion(
     ctx: JobContext,
     *,
@@ -2004,7 +1830,6 @@ def run_fusion(
     write_composite_map: bool = False,
     area_balanced_split: bool = False,
     spatial_adjust_method: str = "none",
-    spatial_adjust_max_df: int | None = None,
     spatial_adjust_eps_m: float | None = None,
     spatial_adjust_df: list[int] | None = None,
     spatial_adjust_criterion: str = "aic",
@@ -2030,7 +1855,6 @@ def run_fusion(
     residualize_spline_df: int = 4,
     residualize_spline_min_unique: int = 7,
     exposure_response_spline_df: int = 4,
-    search_scoring_method: str = "mom_em3",
     channel_set: str = "",
     index_form: str = "sweep",
     sweep_splits: int = 40,
@@ -2129,6 +1953,8 @@ def run_fusion(
     report, and give the decision's false-positive rate
     (:mod:`geofuse.jobs.outer_null`), stopped early by the
     ``outer_null_stop_*`` rule when set."""
+    # Every argument, for the run's settings record.
+    run_args = dict(locals())
     # Bound before the body so the handlers below can close out the ledger no
     # matter how early a run fails.
     ledger = None
@@ -2178,8 +2004,8 @@ def run_fusion(
         index_forms: tuple[str, ...] = (
             _bayesian_index.FORMS if index_form == "sweep" else (index_form,)
         )
-        # A job recorded before the select setting existed passes no
-        # ``spatial_adjust_select``: its method is mapped to what it computed.
+        # A basis given no ``spatial_adjust_select`` gets the one its scale
+        # settings imply.
         spatial_adjust_method, spatial_adjust_select = _settings.spatial_method_pair(
             spatial_adjust_method,
             spatial_adjust_select,
@@ -2295,233 +2121,27 @@ def run_fusion(
         )
         ctx.update_stage_ledger(ledger.to_dict())
 
-        # Smoothing settings: recorded when they act (a spatially adjusted run,
-        # spline residualizing) or differ from their default, so a run without
-        # them keeps its record and hash.
-        spatial_dfs = _spatial_df_list(spatial_adjust_df, spatial_adjust_max_df)
-        # The scale settings act only when set, so they join the record and
-        # hash only then.
-        scale_settings: dict[str, Any] = {}
-        if spatial_scales:
-            scale_settings["spatial_adjust_scale_m"] = list(spatial_scales)
-        if spatial_adjust_min_component:
-            scale_settings["spatial_adjust_min_component"] = int(
-                spatial_adjust_min_component
-            )
-        if spatial_tune_scale_m:
-            scale_settings["spatial_tune_scale_m"] = float(spatial_tune_scale_m)
-        spatial_settings = {
-            "spatial_adjust_criterion": str(spatial_adjust_criterion),
-            "spatial_adjust_neighbours": int(spatial_adjust_neighbours),
-            "spatial_adjust_knots_min": int(spatial_adjust_knots_min),
-            "spatial_adjust_knots_max": int(spatial_adjust_knots_max),
-        }
-        selection_settings = {
-            "spatial_select_scales_m": list(
-                spatial_select_scales_m or _settings.SPATIAL_SELECT_SCALES_M
-            ),
-            "spatial_select_criterion": str(spatial_select_criterion),
-            "spatial_select_controls": str(spatial_select_controls),
-        }
-        plus_settings = {
-            "spatial_plus_groups_column": spatial_plus_groups_column or None,
-            "spatial_plus_k": int(spatial_plus_k),
-            "spatial_plus_criterion": str(spatial_plus_criterion),
-            "spatial_plus_checks": list(spatial_plus_checks or []),
-            "spatial_plus_step1_covariates": bool(spatial_plus_step1_covariates),
-        }
-        # The search-side options that act: they change the search, so they
-        # join the fingerprint (only when set, so other runs keep their hash).
-        tune_options: dict[str, Any] = {}
-        if str(spatial_tune_method) != "basis":
-            tune_options["spatial_tune_method"] = str(spatial_tune_method)
-            tune_options.update(plus_settings)
-        if spatial_adjust_method == "basis" and str(spatial_tune_select) == "scale_ic":
-            tune_options["spatial_tune_select"] = "scale_ic"
-            tune_options.update(selection_settings)
-        if spatial_adjust_method == "basis" and spatial_adjust_select == "scale_ic":
-            tune_options["spatial_adjust_select"] = "scale_ic"
-            tune_options.update(selection_settings)
-        spatial_record: dict[str, Any] = {}
-        if spatial_adjust_method == "basis":
-            spatial_record = {
-                "spatial_adjust_method": "basis",
-                "spatial_adjust_select": str(spatial_adjust_select),
-                "spatial_adjust_df": list(spatial_dfs),
-                "spatial_adjust_eps_m": spatial_adjust_eps_m,
-                **spatial_settings,
-                "spatial_paired_smooth": str(spatial_paired_smooth),
-                **scale_settings,
-                **(
-                    selection_settings
-                    if "scale_ic" in (spatial_adjust_select, spatial_tune_select)
-                    else {}
-                ),
-                **(
-                    {"spatial_tune_select": str(spatial_tune_select)}
-                    if spatial_tune_select != "fixed_scale"
-                    else {}
-                ),
-            }
-        elif spatial_adjust_method == "spatial_plus":
-            spatial_record = {
-                "spatial_adjust_method": "spatial_plus",
-                "spatial_adjust_eps_m": spatial_adjust_eps_m,
-                "spatial_adjust_min_component": spatial_adjust_min_component,
-                **plus_settings,
-                "spatial_tune_method": str(spatial_tune_method),
-            }
-        spline_settings = {
-            "residualize_spline_df": int(residualize_spline_df),
-            "residualize_spline_min_unique": int(residualize_spline_min_unique),
-        }
-        spline_record: dict[str, Any] = (
-            dict(spline_settings) if residualize_method == "spline" else {}
-        )
-        spline_record.update(
-            _non_default_options(
-                {"exposure_response_spline_df": int(exposure_response_spline_df)}
-            )
-        )
+        spatial_dfs = _spatial_df_list(spatial_adjust_df)
 
         # Settings snapshot written verbatim into each job's ``study_results``
-        # so the run is reproducible from disk (the job store records the same
-        # config, but the JSON travels with the artifacts). Secrets and
-        # infra-only handles (API key, project id, file paths, engine class)
-        # are intentionally excluded.
+        # so the run is reproducible from disk: every argument except the
+        # files, the credentials and the job context, with the values the run
+        # derived from them.
         run_config_record: dict[str, Any] = {
-            "objective_metric": objective_metric,
-            "residualize_method": str(residualize_method),
-            **spline_record,
-            "search_scoring_method": str(search_scoring_method),
-            "cgi_formula": cgi_formula,
-            "channel_set": channel_set,
-            "index_form": index_form,
-            "covariate_columns": list(covariate_columns or []),
-            "categorical_missing": str(categorical_missing),
-            "standalone_channels": list(standalones),
-            "test_size": float(test_size),
-            "n_bins": n_bins,
-            "sweep_splits": int(sweep_splits),
-            "discovery_reps": int(discovery_reps),
-            "discovery_shuffles": int(discovery_shuffles),
-            "gain_splits": int(gain_splits),
-            "null_calibration_runs": int(null_calibration_runs),
-            "posterior_draws": int(posterior_draws),
-            "posterior_warmup": int(posterior_warmup),
-            "posterior_chains": int(posterior_chains),
-            # Only off their defaults: unchanged runs keep their record and hash.
-            **({} if synergy_warm_start else {"synergy_warm_start": False}),
-            **(
-                {
-                    "outer_warm_start": bool(outer_warm_start),
-                    "outer_posterior_draws": outer_posterior_draws,
-                    "outer_posterior_warmup": outer_posterior_warmup,
-                    "outer_posterior_chains": outer_posterior_chains,
-                }
-                if int(outer_splits) > 1
-                else {}
-            ),
-            **(
-                {"outer_report": str(outer_report)}
-                if int(outer_splits) > 1 and str(outer_report) != "full"
-                else {}
-            ),
-            **(
-                {
-                    "outer_null_runs": int(outer_null_runs),
-                    "outer_null_kind": str(outer_null_kind),
-                    "outer_null_group": outer_null_group or None,
-                    **(
-                        {
-                            "outer_null_gaps": {
-                                "spatial_adjust_eps_m": spatial_adjust_eps_m,
-                                "spatial_adjust_min_component": (
-                                    spatial_adjust_min_component
-                                ),
-                            }
-                        }
-                        if not outer_null_group
-                        and spatial_adjust_method != "basis"
-                        and (spatial_adjust_eps_m or spatial_adjust_min_component)
-                        else {}
-                    ),
-                    "outer_null_stop": (
-                        {
-                            "after": outer_null_stop_after,
-                            "low": outer_null_stop_low,
-                            "high": outer_null_stop_high,
-                        }
-                        if outer_null_stop_after
-                        else None
-                    ),
-                }
-                if int(outer_splits) > 1 and int(outer_null_runs or 0) > 0
-                else {}
-            ),
-            "radius_prior": str(radius_prior),
-            "gvi_min_coverage": float(gvi_min_coverage),
-            "buffer_meters": buffer_meters,
-            "gvi_buffer_min_m": gvi_buffer_min_m,
-            "gvi_buffer_max_m": gvi_buffer_max_m,
-            "gvi_buffer_step_m": gvi_buffer_step_m,
-            "ndvi_buffer_min_m": ndvi_buffer_min_m,
-            "ndvi_buffer_max_m": ndvi_buffer_max_m,
-            "ndvi_buffer_step_m": ndvi_buffer_step_m,
-            "gvi_ladder_spacing": str(gvi_ladder_spacing),
-            "gvi_ladder_rungs": int(gvi_ladder_rungs),
-            "ndvi_ladder_spacing": str(ndvi_ladder_spacing),
-            "ndvi_ladder_rungs": int(ndvi_ladder_rungs),
-            "ndvi_resolution_m": ndvi_resolution_m,
-            "gvi_grid_spacing_m": gvi_grid_spacing_m,
-            "cgi_grid_spacing_m": cgi_grid_spacing_m,
-            "exposure_kernel": str(exposure_kernel),
-            "exposure_radius_m": float(exposure_radius_m),
-            "exposure_plateau_m": float(exposure_plateau_m),
-            "exposure_sigma_m": float(exposure_sigma_m),
-            "whole_grid_scaling": bool(whole_grid_scaling),
-            "area_balanced_split": bool(area_balanced_split),
-            "spatial_split": bool(spatial_split),
-            "spatial_block_size_m": spatial_block_size_m,
-            "n_spatial_blocks": n_spatial_blocks,
-            "spatial_split_mode": str(spatial_split_mode),
-            "split_seed": int(split_seed),
-            "outer_splits": int(outer_splits),
-            "outer_comparators": str(outer_comparators),
-            "check_collinearity": bool(check_collinearity),
-            "vif_threshold": float(vif_threshold),
-            "drop_collinear_channels": bool(drop_collinear_channels),
-            "report_ci_bootstrap": int(report_ci_n),
-            "report_effects_bootstrap": int(report_effects_bootstrap),
-            "report_effects_permutations": int(report_effects_permutations),
-            "exposure_iqr": exposure_iqr,
-            **({"fixed_iqr": dict(fixed_iqr)} if fixed_iqr else {}),
-            **(
-                {"weight_column": weight_column, "weight_search": bool(weight_search)}
-                if weight_column
-                else {}
-            ),
-            "moderator_columns": list(moderator_columns or []),
-            "negative_controls": list(negative_controls or []),
-            "negative_control_retune": bool(negative_control_retune),
-            # Only when on: off, the record and its hash match a run without it.
-            **({"specificity_contrast": True} if specificity_contrast else {}),
-            **spatial_record,
-            "comparators": list(comparator_cols),
-            "comparators_primary": list(primary_cols),
-            "report_paired_bootstrap": int(report_paired_bootstrap),
-            "cache_metrics": bool(cache_metrics),
-            "resume_existing_study": bool(resume_existing_study),
-            "ndvi_start_date": ndvi_start_date,
-            "ndvi_end_date": ndvi_end_date,
-            "multi_objective_requested": bool(multi_objective_requested),
-            "longitudinal_spec": longitudinal_spec_payload,
-            "target_display_name": target_display_name,
-            "selection_method": "bayesian_index",
+            k: v for k, v in run_args.items() if k not in _NOT_RECORDED
         }
-        # A short hash of the settings above, so a result can be matched against
-        # the configuration that produced it — and a pre-registered analysis can
-        # be shown to be the one that ran, rather than asserted to be.
+        run_config_record.update(
+            cgi_formula=cgi_formula,
+            standalone_channels=list(standalones),
+            posterior_warmup=int(posterior_warmup),
+            report_ci_bootstrap=int(report_ci_n),
+            spatial_adjust_method=spatial_adjust_method,
+            spatial_adjust_select=spatial_adjust_select,
+            spatial_adjust_df=list(spatial_dfs),
+            comparators=list(comparator_cols),
+            comparators_primary=list(primary_cols),
+            selection_method="bayesian_index",
+        )
         if weight_search:
             _log_fusion(
                 "WARN",
@@ -2529,6 +2149,9 @@ def run_fusion(
                 "posterior and the null calibration refer to the weighted "
                 "likelihood, not to the sample's.",
             )
+        # A short hash of the settings above, so a result can be matched against
+        # the configuration that produced it; its first 8 characters name the
+        # job's search caches.
         run_config_record["config_hash"] = hashlib.sha256(
             json.dumps(run_config_record, sort_keys=True, default=str).encode()
         ).hexdigest()[:16]
@@ -2733,7 +2356,6 @@ def run_fusion(
                 residualize_spline_df=int(residualize_spline_df),
                 residualize_spline_min_unique=int(residualize_spline_min_unique),
                 exposure_response_spline_df=int(exposure_response_spline_df),
-                search_scoring_method=search_scoring_method,
                 negative_control_columns=outcome_ncs,
                 comparator_columns=outcome_cmps,
                 weight_column=weight_column or None,
@@ -3067,63 +2689,14 @@ def run_fusion(
                         "Continuing with every channel.",
                     )
 
-            # Config fingerprint keys the per-job caches; ``suffix`` forces a
+            # The config hash keys the per-job caches; ``suffix`` forces a
             # fresh artifact namespace when the user opts out of resume.
             suffix = (
                 ""
                 if resume_existing_study
                 else datetime.now().strftime("%Y%m%dT%H%M%S")
             )
-            config_fp = _fusion_config_fingerprint(
-                buffer_meters=float(buffer_meters),
-                gvi_buffer_min_m=float(gvi_buffer_min_m),
-                gvi_buffer_max_m=float(gvi_buffer_max_m),
-                gvi_buffer_step_m=float(gvi_buffer_step_m),
-                ndvi_buffer_min_m=float(ndvi_buffer_min_m),
-                ndvi_buffer_max_m=float(ndvi_buffer_max_m),
-                ndvi_buffer_step_m=float(ndvi_buffer_step_m),
-                cgi_formula=cgi_formula,
-                covariate_columns=outcome_covs,
-                covariate_types=dict(covariate_types or {}),
-                whole_grid_scaling=bool(whole_grid_scaling),
-                cgi_grid_spacing_m=cgi_grid_spacing_m,
-                area_balanced_split=bool(area_balanced_split),
-                test_size=float(test_size),
-                spatial_split=bool(spatial_split),
-                spatial_block_size_m=spatial_block_size_m,
-                n_spatial_blocks=n_spatial_blocks,
-                spatial_adjust_method=_fingerprint_spelling(
-                    spatial_adjust_method, spatial_adjust_select, spatial_tune_method
-                ),
-                spatial_adjust_df=spatial_dfs,
-                spatial_adjust_eps_m=spatial_adjust_eps_m,
-                spatial_options={
-                    **_non_default_options(spatial_settings),
-                    **scale_settings,
-                    **{
-                        k: (",".join(map(str, v)) if isinstance(v, list) else v)
-                        for k, v in tune_options.items()
-                    },
-                },
-                residualize_options=(
-                    _non_default_options(spline_settings)
-                    if residualize_method == "spline"
-                    else None
-                ),
-                gvi_ladder_spacing=gvi_ladder_spacing,
-                gvi_ladder_rungs=int(gvi_ladder_rungs),
-                ndvi_ladder_spacing=ndvi_ladder_spacing,
-                ndvi_ladder_rungs=int(ndvi_ladder_rungs),
-                exposure_kernel=exposure_kernel,
-                exposure_radius_m=float(exposure_radius_m),
-                exposure_plateau_m=float(exposure_plateau_m),
-                exposure_sigma_m=float(exposure_sigma_m),
-                gvi_min_coverage=float(gvi_min_coverage),
-                drop_collinear_channels=bool(drop_collinear_channels),
-                categorical_missing=str(categorical_missing),
-                split_seed=int(split_seed),
-                spatial_split_mode=str(spatial_split_mode),
-            )
+            config_fp = run_config_record["config_hash"][:8]
 
             def _standalone_study_name(
                 ch: str,

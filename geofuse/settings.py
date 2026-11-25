@@ -227,8 +227,6 @@ BINARY_ONLY_METRICS = frozenset(
 )
 #: What a longitudinal run tunes the composite to.
 ASSOCIATION_TARGETS = ("level", "decline_overall", "decline_average", "decline_change")
-#: How each trial's mixed-model variance components are estimated.
-SEARCH_SCORING_METHODS = ("mom_em3", "mom_em1", "mom", "exact")
 #: ``geofuse.fusion.SPATIAL_ADJUST_METHODS``: no adjustment, an unpenalized
 #: thin-plate basis in the outcome model, or Spatial+ (penalized smooths).
 SPATIAL_ADJUST_METHODS = ("none", "basis", "spatial_plus")
@@ -245,15 +243,11 @@ SPATIAL_PLUS_CRITERIA = ("gcv", "reml")
 SPATIAL_SELECT_SCALES_M = (50000, 30000, 20000, 15000, 10000, 7000, 5000, 4000, 3000)
 #: ``geofuse.fusion.SPATIAL_SELECT_CONTROLS``.
 SPATIAL_SELECT_CONTROLS = ("target", "own")
-#: Spellings of ``spatial_adjust_method`` from before the methods were named
-#: by what they compute; see :func:`spatial_method_pair`.
-LEGACY_SPATIAL_METHODS = ("ks_aic",)
 #: Settings that act only under the ``basis`` adjustment. A run file that sets
 #: one of them together with ``spatial_plus`` is refused, as ``spatial_plus``
 #: used to name a basis adjustment.
 BASIS_ONLY_SETTINGS = (
     "spatial_adjust_df",
-    "spatial_adjust_max_df",
     "spatial_adjust_scale_m",
     "spatial_paired_smooth",
 )
@@ -468,9 +462,6 @@ FUSION: dict[str, Setting] = {
         CATEGORICAL_MISSING,
         "A missing categorical covariate: drop the row, or a level of its own.",
     ),
-    "search_scoring_method": _choice(
-        "mom_em3", SEARCH_SCORING_METHODS, "Mixed-model fit per trial (longitudinal)."
-    ),
     "exposure_iqr": Setting(
         "float",
         None,
@@ -658,13 +649,6 @@ FUSION: dict[str, Setting] = {
         hi=50,
         help="Spatial df per cluster the criterion compares (0 = linear trends).",
     ),
-    "spatial_adjust_max_df": _int(
-        None,
-        1,
-        50,
-        "Older form of spatial_adjust_df: compare every df 0..N; 0 = unset.",
-        auto_zero=True,
-    ),
     "spatial_adjust_criterion": _choice(
         "aic", SPATIAL_CRITERIA, "Criterion that picks the spatial df."
     ),
@@ -793,17 +777,6 @@ def check(engine: str, values: Mapping[str, Any]) -> dict[str, Any]:
     schema = SCHEMAS[engine]
     out: dict[str, Any] = {}
     values = expand_shorthands(engine, values)
-    if engine == "fusion" and values.get("spatial_adjust_method") in (
-        LEGACY_SPATIAL_METHODS
-    ):
-        values["spatial_adjust_method"], values["spatial_adjust_select"] = (
-            spatial_method_pair(
-                values["spatial_adjust_method"],
-                None,
-                scales=values.get("spatial_adjust_scale_m"),
-                tune_scale=values.get("spatial_tune_scale_m"),
-            )
-        )
     for key, value in values.items():
         if key not in schema:
             raise SettingError(f"Unknown {engine.upper()} setting '{key}'.")
@@ -862,24 +835,13 @@ def spatial_method_pair(
     scales: Any = None,
     tune_scale: Any = None,
 ) -> tuple[str, str | None]:
-    """``(spatial_adjust_method, spatial_adjust_select)`` with the older
-    spellings mapped to what they computed.
-
-    ``ks_aic`` was the basis whose df the outcome model picks
-    (``df_outcome_ic``). A ``spatial_plus`` recorded before the select
-    setting existed (``select`` is ``None``) was the basis whose df the
-    exposure model picks (``df_exposure_ic``; unpenalized, so equal to the
-    basis adjustment). Either one given a pattern scale (``scales`` or
-    ``tune_scale``) was the fixed-scale basis. A ``basis`` without a select
-    gets ``fixed_scale`` with a scale and ``df_outcome_ic`` without; the
-    select of ``none`` and ``spatial_plus`` is ``None``.
+    """``(spatial_adjust_method, spatial_adjust_select)``: a ``basis`` without
+    a select gets ``fixed_scale`` with a pattern scale (``scales`` or
+    ``tune_scale``) and ``df_outcome_ic`` without; the select of ``none`` and
+    ``spatial_plus`` is ``None``.
     """
     method = str(method or "none").lower()
     scaled = bool(scales) or bool(tune_scale)
-    if method == "ks_aic" or (method == "spatial_plus" and select is None):
-        if scaled:
-            return "basis", "fixed_scale"
-        return "basis", ("df_outcome_ic" if method == "ks_aic" else "df_exposure_ic")
     if method == "basis":
         if select is None:
             select = "fixed_scale" if scaled else SPATIAL_ADJUST_SELECTS[0]
@@ -945,19 +907,7 @@ def _check_spatial(out: Mapping[str, Any]) -> None:
 
 
 def spatial_df_candidates(values: Mapping[str, Any]) -> list[int]:
-    """The df list a fusion job compares: ``spatial_adjust_max_df`` N as
-    ``0 … N`` when given (the older form), else ``spatial_adjust_df``.
-
-    Raises :class:`SettingError` when both are set and the list is not its
-    default (a merged settings table cannot tell a default list from a given
-    one).
-    """
-    legacy = values.get("spatial_adjust_max_df")
+    """The df list a fusion job compares: ``spatial_adjust_df``, else the
+    default list."""
     listed = values.get("spatial_adjust_df")
-    if legacy is None:
-        return list(listed if listed is not None else SPATIAL_DF_CANDIDATES)
-    if listed is not None and list(listed) != list(SPATIAL_DF_CANDIDATES):
-        raise SettingError(
-            "Give 'spatial_adjust_df' or the older 'spatial_adjust_max_df', not both."
-        )
-    return list(range(0, int(legacy) + 1))
+    return list(listed if listed is not None else SPATIAL_DF_CANDIDATES)

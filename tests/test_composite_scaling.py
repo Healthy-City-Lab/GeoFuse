@@ -1,10 +1,7 @@
-"""The composite path evaluates every form on the scale its weights apply to.
+"""The composite path evaluates every form on the raw channel values.
 
-New params carry raw-scale weights, so the weighted average and the
-geometric-mean synergy form read the raw channel values. Params recorded with
-``<channel>_center`` / ``<channel>_scale`` by earlier runs replay as they were
-fitted — standardised for the weighted average, through ``Φ`` and powers for
-the earlier synergy form.
+Params carry raw-scale weights, so the weighted average and the
+geometric-mean synergy form read the raw channel values.
 """
 
 import os
@@ -16,53 +13,12 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import numpy as np
-from scipy.stats import norm
 
 from geofuse import cgi_formulas
 
 
-def _raw(n=400, seed=0):
-    rng = np.random.default_rng(seed)
-    return np.column_stack([rng.uniform(0.1, 0.8, n), rng.gamma(2.0, 0.1, n)])
-
-
-def _params(R, **extra):
-    p = {
-        "ndvi_center": float(R[:, 0].mean()),
-        "ndvi_scale": float(R[:, 0].std()),
-        "gvi_center": float(R[:, 1].mean()),
-        "gvi_scale": float(R[:, 1].std()),
-    }
-    p.update(extra)
-    return p
-
-
 class TestWeightedAverage(unittest.TestCase):
-    def test_weights_apply_to_standardised_channels(self):
-        R = _raw()
-        p = _params(R, ndvi_weight=70, gvi_weight=30)
-        z = (R - R.mean(0)) / R.std(0)
-        got = cgi_formulas.compute_cgi(
-            "weighted_average_gvi", p, {"ndvi": R[:, 0], "gvi": R[:, 1]}
-        )
-        np.testing.assert_allclose(got, 0.7 * z[:, 0] + 0.3 * z[:, 1], atol=1e-6)
-
-    def test_the_three_channel_form_too(self):
-        rng = np.random.default_rng(2)
-        comps = {
-            c: rng.normal(0.5, s, 60)
-            for c, s in (("ndvi", 0.1), ("veg", 0.3), ("terrain", 0.05))
-        }
-        p = {"ndvi_weight": 50, "veg_weight": 25, "terrain_weight": 25}
-        for c, a in comps.items():
-            p[f"{c}_center"], p[f"{c}_scale"] = float(a.mean()), float(a.std())
-        z = {c: (a - a.mean()) / a.std() for c, a in comps.items()}
-        got = cgi_formulas.compute_cgi("weighted_average", p, comps)
-        np.testing.assert_allclose(
-            got, 0.5 * z["ndvi"] + 0.25 * z["veg"] + 0.25 * z["terrain"], atol=1e-6
-        )
-
-    def test_params_recorded_without_a_center_replay_on_raw_values(self):
+    def test_weights_apply_to_raw_values(self):
         got = cgi_formulas.compute_cgi(
             "weighted_average_gvi",
             {"ndvi_weight": 50, "gvi_weight": 50},
@@ -70,74 +26,24 @@ class TestWeightedAverage(unittest.TestCase):
         )
         np.testing.assert_allclose(got, [0.3, 0.3], atol=1e-7)
 
-
-class TestSynergy(unittest.TestCase):
-    def test_stored_params_replay_through_percentiles_and_powers(self):
-        R = _raw()
-        p = _params(
-            R, w_ndvi=30, w_gvi=20, w_ndvi_gvi=50, ndvi_power=0.6, gvi_power=0.9
-        )
-        z = norm.cdf((R - R.mean(0)) / R.std(0))
-        want = 0.3 * z[:, 0] ** 0.6 + 0.2 * z[:, 1] ** 0.9 + 0.5 * z[:, 0] * z[:, 1]
-        got = cgi_formulas.compute_cgi(
-            "synergy_gvi", p, {"ndvi": R[:, 0], "gvi": R[:, 1]}
-        )
-        np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-9)
-
-    def test_the_three_channel_form_uses_the_same_curve(self):
-        rng = np.random.default_rng(1)
-        comps = {c: rng.normal(0.5, 0.1, 50) for c in ("ndvi", "veg", "terrain")}
-        params = {
-            "w_ndvi": 50,
-            "w_veg": 0,
-            "w_ter": 0,
-            "w_ndvi_veg": 50,
-            "w_ndvi_ter": 0,
-            "w_ter_veg": 0,
-            "w_ndvi_veg_ter": 0,
-            "ndvi_power": 0.5,
-            "veg_power": 1.0,
-            "terrain_power": 1.0,
+    def test_the_three_channel_form_too(self):
+        comps = {
+            "ndvi": np.array([0.2, 0.6]),
+            "veg": np.array([0.4, 0.0]),
+            "terrain": np.array([0.1, 0.3]),
         }
-        for c in comps:
-            params[f"{c}_center"], params[f"{c}_scale"] = 0.5, 0.1
-        zn = norm.cdf((comps["ndvi"] - 0.5) / 0.1)
-        zv = norm.cdf((comps["veg"] - 0.5) / 0.1)
-        got = cgi_formulas.compute_cgi("synergy", params, comps)
-        np.testing.assert_allclose(got, 0.5 * zn**0.5 + 0.5 * zn * zv, rtol=1e-6)
+        p = {"ndvi_weight": 50, "veg_weight": 25, "terrain_weight": 25}
+        got = cgi_formulas.compute_cgi("weighted_average", p, comps)
+        want = 0.5 * comps["ndvi"] + 0.25 * comps["veg"] + 0.25 * comps["terrain"]
+        np.testing.assert_allclose(got, want, atol=1e-7)
 
-    def test_values_outside_the_training_range_are_not_clipped(self):
-        params = {
-            "w_ndvi": 100,
-            "w_gvi": 0,
-            "w_ndvi_gvi": 0,
-            "ndvi_power": 1.0,
-            "gvi_power": 1.0,
-            "ndvi_center": 0.4,
-            "ndvi_scale": 0.1,
-            "gvi_center": 0.2,
-            "gvi_scale": 0.1,
-        }
+    def test_no_weight_gives_nan(self):
         got = cgi_formulas.compute_cgi(
-            "synergy_gvi", params, {"ndvi": np.array([0.9, 1.2]), "gvi": np.zeros(2)}
+            "weighted_average_gvi",
+            {"ndvi_weight": 0, "gvi_weight": 0},
+            {"ndvi": np.array([0.2]), "gvi": np.array([0.4])},
         )
-        self.assertLess(got[0], got[1])
-        self.assertLess(got[1], 1.0)
-
-    def test_params_recorded_without_a_center_replay_as_fitted(self):
-        params = {
-            "w_ndvi": 50,
-            "w_gvi": 50,
-            "w_ndvi_gvi": 0,
-            "ndvi_power": 1.0,
-            "gvi_power": 1.0,
-        }
-        got = cgi_formulas.compute_cgi(
-            "synergy_gvi",
-            params,
-            {"ndvi": np.array([-0.2, 0.4, 1.5]), "gvi": np.array([0.2, 0.2, 0.2])},
-        )
-        np.testing.assert_allclose(got, [0.1, 0.3, 0.6], rtol=1e-6)
+        self.assertTrue(np.isnan(got).all())
 
 
 class TestGeometricMeanSynergy(unittest.TestCase):

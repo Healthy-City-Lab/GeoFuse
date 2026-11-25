@@ -287,9 +287,7 @@ raw channel values (and, for synergy, of their pair and triple geometric
 means), so the composite, `composite_greenery.tif` (unless scaled to [0, 1])
 and the per-IQR effect in `exposure_response.csv` are in the channels' own
 units. The posterior's influence shares, on standardised terms, are in
-`discovery.csv`. Results saved by earlier versions carry `<channel>_center` /
-`<channel>_scale` (and, for synergy, powers) and rebuild through the formulas
-they were fitted with.
+`discovery.csv`.
 
 **`discovery.csv`** has one row per weight. `radius_m` and `aggregator` are the
 posterior's projection onto one cell per channel, which is the cell the
@@ -317,8 +315,10 @@ processes held during it (the commit charge on Windows), and
 breakdown.
 
 **`results_summary.json` records a `config_hash` and a `test_reads` count.** The
-hash identifies the configuration that produced the result, so a pre-registered
-analysis can be shown to be the one that ran. `test_reads` counts distinct
+hash identifies the configuration that produced the result (every setting in
+`run_config.json`), and its first 8 characters name the job's search caches
+under `fusion_cache/`, so a rerun of the same configuration resumes from them.
+`test_reads` counts distinct
 configurations scored on the held-out slice; a large number means the headline
 p-value is optimistic by roughly that many comparisons.
 
@@ -512,10 +512,7 @@ number of radial functions per spatial cluster, `0` for the cluster levels
 and linear trends alone, and `none` when the criterion kept no smooth. In
 `specificity_contrast.csv` two smooths are in play, so a row has either
 `spatial_df_cgi` / `spatial_df_exposure` (exposure rule) or
-`spatial_df_target` / `spatial_df_control` (outcome rule). Runs made before
-the methods were renamed say `ks_aic` (now `basis` with `df_outcome_ic`) or
-`spatial_plus` (now `basis` with `df_exposure_ic`, or `fixed_scale` with a
-pattern scale). `outer_summary.csv` names the
+`spatial_df_target` / `spatial_df_control` (outcome rule). `outer_summary.csv` names the
 `spatial_method`, and `results_summary.json` keeps a `spatial_adjustment`
 record on each slope. A slope row also carries `spatial_at_cap`, true when the
 largest candidate size won (a larger smooth might fit better), and its record

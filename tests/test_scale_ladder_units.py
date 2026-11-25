@@ -204,7 +204,7 @@ class TestUnadjusted(unittest.TestCase):
 
         self.assertIsNone(engine()._smooth_not_applied)
         self.assertEqual(
-            engine(spatial_adjust_method="ks_aic")._smooth_not_applied, "not applied"
+            engine(spatial_adjust_method="basis")._smooth_not_applied, "not applied"
         )
 
     def test_the_per_sd0_slope_is_the_raw_slope(self):

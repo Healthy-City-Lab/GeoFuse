@@ -139,9 +139,7 @@ spatial cluster, on top of each cluster's level and linear trend (`0`). When
 the largest candidate wins, the log warns and the results record `at_cap`: a
 larger smooth might fit better, so add larger values (and raise the knots) to
 let the criterion decide. Every selection's criterion values are kept in
-`results_summary.json` (see OUTPUTS). With the default list a spatially
-adjusted run can pick a larger smooth than the runs made before the list
-existed; `spatial_adjust_max_df = 10` repeats those runs exactly.
+`results_summary.json` (see OUTPUTS).
 
 | Setting (form label) | Default | What it does |
 | --- | --- | --- |
@@ -158,7 +156,6 @@ existed; `spatial_adjust_max_df = 10` repeats those runs exactly.
 | `spatial_plus_checks` (**Check criteria**) | `[]` | Criteria also run; their rows are marked `check` |
 | `spatial_plus_step1_covariates` (**Exposure step adjusts for the covariates**) | `false` | The published first step removes only the exposure's spatial part; `true` adjusts it for the covariates too |
 | `spatial_adjust_df` (**Spatial df candidates**) | `[0, 1, 2, 3, 4, 6, 8, 11, 15, 20]` | Sizes compared, besides no smooth; a list in a run file, `0, 2, 5` in the form, `--spatial-adjust-df 0 2 5` on the command line |
-| `spatial_adjust_max_df` | unset | Older form of the list: every size from 0 to N. Give one or the other |
 | `spatial_adjust_criterion` (**Spatial df criterion**) | `aic` | `bic` penalises size more, so it picks a smaller or equal smooth |
 | `spatial_adjust_eps_m` (**Cluster gap eps**) | 0 (automatic) | Entities farther apart than this fall into different clusters |
 | `spatial_adjust_neighbours` (**Cluster neighbours**) | 10 | With eps automatic, entities linked through this many nearest neighbours form one cluster |
@@ -171,10 +168,7 @@ existed; `spatial_adjust_max_df = 10` repeats those runs exactly.
 | `residualize_spline_min_unique` (**Distinct values for a spline**) | 7 | A covariate with fewer distinct values (a code, a dummy) enters linearly |
 | `exposure_response_spline_df` (**Exposure-response spline df**) | 4 | Spline size of the exposure-response curve and its linearity test |
 
-`spatial_plus` used to name the basis whose df the exposure model picks. A
-recorded job or run config from before the rename reruns as that basis
-(`geofuse rerun` reproduces it); a new run file that sets `spatial_plus`
-together with `spatial_adjust_df`, `spatial_adjust_max_df`,
+A run file that sets `spatial_plus` together with `spatial_adjust_df`,
 `spatial_adjust_scale_m` or `spatial_paired_smooth` is refused at plan time
 with the spelling to use instead (`basis` with `df_exposure_ic` or
 `fixed_scale`), since those settings do not act on Spatial+.

@@ -217,14 +217,11 @@ SPATIAL_LABELS: dict[str, str] = {
 def _spatial_method_pair(
     method, select, scales, tune_scale
 ) -> tuple[str, "str | None"]:
-    """``(method, select)`` of an engine: ``ks_aic`` is the basis whose df the
-    outcome model picks; a ``basis`` without a select gets ``fixed_scale``
-    with a pattern scale and ``df_outcome_ic`` without; ``none`` and
-    ``spatial_plus`` have no select."""
+    """``(method, select)`` of an engine: a ``basis`` without a select gets
+    ``fixed_scale`` with a pattern scale and ``df_outcome_ic`` without;
+    ``none`` and ``spatial_plus`` have no select."""
     method = str(method or "none").lower()
     scaled = scales is not None or tune_scale is not None
-    if method == "ks_aic":
-        return "basis", ("fixed_scale" if scaled else "df_outcome_ic")
     if method == "basis":
         if select is None:
             return method, ("fixed_scale" if scaled else "df_outcome_ic")
@@ -405,10 +402,8 @@ class MetricFusionEngine:
         whole_grid_scaling: bool = False,
         area_balanced_split: bool = False,
         spatial_adjust_method: str = "none",
-        spatial_adjust_max_df: int | None = None,
         spatial_adjust_eps_m: float | None = None,
         residualize_method: str = "linear",
-        search_scoring_method: str = "mom_em3",
         negative_control_columns: list[str] | None = None,
         gvi_ladder_spacing: str = "linear",
         ndvi_ladder_spacing: str = "linear",
@@ -464,8 +459,8 @@ class MetricFusionEngine:
             n_bins: Number of bins for stratified splitting
             cache_dir: Directory to cache downloaded metrics
             cgi_formula: Which composite formula to optimize against. One of
-                :data:`geofuse.cgi_formulas.available_formulas` — defaults to
-                ``"weighted_average"`` so existing studies replay unchanged.
+                :data:`geofuse.cgi_formulas.available_formulas` (default
+                ``"weighted_average"``).
             covariate_columns: Numeric column names on the (vector) target to
                 carry through ``prepare_fusion_data`` and use as additional
                 predictors in the objective. The score becomes the greenery
@@ -530,9 +525,7 @@ class MetricFusionEngine:
             spatial_adjust_df: radial df per spatial cluster the criterion
                 compares, besides no smooth (``0`` = cluster intercepts and
                 linear trends only). ``None`` gives
-                :data:`spatial_basis.DEFAULT_DF_CANDIDATES`, or every df
-                ``0 … spatial_adjust_max_df`` when that older form is given;
-                giving both is refused.
+                :data:`spatial_basis.DEFAULT_DF_CANDIDATES`.
             spatial_adjust_criterion: ``"aic"`` or ``"bic"``, for both df
                 rules of the basis (outcome and exposure model).
             spatial_adjust_neighbours / spatial_adjust_knots_min /
@@ -757,16 +750,11 @@ class MetricFusionEngine:
                 or (select == "scale_ic" and spatial_select_controls == "own")
                 else "exposure"
             )
-        if spatial_adjust_df is not None and spatial_adjust_max_df is not None:
-            raise ValueError(
-                "Give spatial_adjust_df or the older spatial_adjust_max_df, not both."
-            )
-        if spatial_adjust_max_df is not None:
-            dfs = range(0, max(1, int(spatial_adjust_max_df)) + 1)
-        elif spatial_adjust_df is not None:
-            dfs = spatial_adjust_df
-        else:
-            dfs = spatial_basis.DEFAULT_DF_CANDIDATES
+        dfs = (
+            spatial_basis.DEFAULT_DF_CANDIDATES
+            if spatial_adjust_df is None
+            else spatial_adjust_df
+        )
         self.spatial_adjust_df: tuple[int, ...] = tuple(
             sorted({int(d) for d in dfs if int(d) >= 0})
         )
@@ -884,9 +872,6 @@ class MetricFusionEngine:
         self.residualize_spline_df: int = int(residualize_spline_df)
         self.residualize_spline_min_unique: int = int(residualize_spline_min_unique)
         self.exposure_response_spline_df: int = int(exposure_response_spline_df)
-
-        # Recorded with the job; every MixedLM score is an exact fit.
-        self.search_scoring_method: str = str(search_scoring_method)
 
         # Negative-control outcomes: attribute columns carried onto the frame
         # for the transfer test only. They never enter tuning, and a missing
@@ -2496,12 +2481,7 @@ class MetricFusionEngine:
         return cgi_formulas.get_formula(self.cgi_formula).channel_active(params)
 
     def _channel_spec(self, params: dict, channel: str) -> tuple[float, str, int]:
-        """``(radius, stat, percentile)`` for one channel out of a params dict.
-
-        Every channel carries its own statistic. Street-view channels of params
-        recorded with one shared ``streetview_stat`` / ``streetview_percentile``
-        fall back to it.
-        """
+        """``(radius, stat, percentile)`` for one channel out of a params dict."""
         if channel == "ndvi":
             return (
                 params.get("ndvi_radius", int(round(self.ndvi_buffer_max_m))),
@@ -2510,10 +2490,8 @@ class MetricFusionEngine:
             )
         return (
             params.get(f"{channel}_radius", int(round(self.gvi_buffer_max_m))),
-            params.get(f"{channel}_stat", params.get("streetview_stat", "mean")),
-            params.get(
-                f"{channel}_percentile", params.get("streetview_percentile", 50)
-            ),
+            params.get(f"{channel}_stat", "mean"),
+            params.get(f"{channel}_percentile", 50),
         )
 
     def _channel_source(self, channel: str):

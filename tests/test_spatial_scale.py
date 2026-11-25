@@ -95,7 +95,7 @@ class ClusterTests(unittest.TestCase):
         eng = MetricFusionEngine(
             target_file="t.geojson",
             cache_dir=tempfile.mkdtemp(),
-            spatial_adjust_method="ks_aic",
+            spatial_adjust_method="basis",
             spatial_adjust_df=[0, 2],
         )
         with mock.patch("geofuse.fusion._log") as log:
@@ -304,8 +304,8 @@ class LadderTests(unittest.TestCase):
         self.assertTrue(all(e["corrected_p_holm"] is not None for e in primary))
 
     def test_the_label_names_the_scale(self):
-        record = {"method": "ks_aic", "df": 40, "scale_m": 5_000.0}
-        self.assertEqual(outer_splits.spatial_label(record), "ks_aic at 5 km")
+        record = {"method": "basis", "select": "fixed_scale", "df": 40, "scale_m": 5e3}
+        self.assertTrue(outer_splits.spatial_label(record).endswith(" at 5 km"))
         self.assertEqual(
             outer_splits.spatial_columns(record)["spatial_scale_m"], "5000"
         )
@@ -333,7 +333,7 @@ class SettingsTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             engine(spatial_adjust_scale_m=5000)
-        eng = engine(spatial_adjust_method="ks_aic", spatial_adjust_scale_m=[5e3, 2e4])
+        eng = engine(spatial_adjust_method="basis", spatial_adjust_scale_m=[5e3, 2e4])
         self.assertEqual(eng.spatial_adjust_scales, (5e3, 2e4))
         self.assertEqual(eng.spatial_adjust_min_component, 30)
         self.assertEqual(eng._scale_eps, 10_000.0)
@@ -341,7 +341,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(report["selection"], "fixed scale")
         self.assertEqual(report["paired_rule"], "shared")
         self.assertIsNone(
-            engine(spatial_adjust_method="ks_aic").spatial_adjust_min_component
+            engine(spatial_adjust_method="basis").spatial_adjust_min_component
         )
 
 

@@ -362,7 +362,7 @@ class TestReportingScoreConsistency(unittest.TestCase):
             cgi_grid_spacing_m=250,
             covariate_columns=["cov1"],
             residualize_method="spline",
-            spatial_adjust_method="ks_aic",
+            spatial_adjust_method="basis",
         )
         eng.load_target()
         eng.load_metrics(veg_file=gpath, ndvi_file=npath, cache_metrics=False)
@@ -374,8 +374,6 @@ class TestReportingScoreConsistency(unittest.TestCase):
             "veg_weight": 30,
             "terrain_weight": 30,
             "ndvi_weight": 40,
-            "streetview_stat": "mean",
-            "streetview_percentile": 50,
             "veg_radius": 400,
             "terrain_radius": 400,
             "ndvi_stat": "mean",

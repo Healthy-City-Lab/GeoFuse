@@ -252,13 +252,12 @@ class TestExposureResponse(unittest.TestCase):
 class TestEngineRouting(unittest.TestCase):
     """The scoring seam must send a binary panel metric to GEE, not MixedLM."""
 
-    def _engine(self, method="mom_em3"):
+    def _engine(self):
         from geofuse.fusion import MetricFusionEngine
 
         engine = MetricFusionEngine.__new__(MetricFusionEngine)
         engine.longitudinal_spec = object()  # ``is_longitudinal`` reads this
         engine.spatial_adjust_method = "none"
-        engine.search_scoring_method = method
         return engine
 
     def test_score_greenery_routes_to_gee_and_matches_the_scorer(self):

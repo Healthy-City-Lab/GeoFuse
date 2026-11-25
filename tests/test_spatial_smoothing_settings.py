@@ -2,9 +2,8 @@
 
 The spatial smooth compares a list of candidate df (default
 ``0, 1, 2, 3, 4, 6, 8, 11, 15, 20``) instead of every df up to a maximum, by
-AIC or BIC, with the knot and neighbour counts of the basis as settings; the
-older ``spatial_adjust_max_df`` N means the list ``0 … N`` and reproduces
-earlier runs. Every selection records its criterion profile, and the largest
+AIC or BIC, with the knot and neighbour counts of the basis as settings. Every
+selection records its criterion profile, and the largest
 candidate winning sets ``at_cap`` and logs a WARN. The covariate splines and
 the exposure-response spline take their df from the job as well.
 """
@@ -52,21 +51,7 @@ def _engine(**kw):
     )
 
 
-class LegacyAliasTests(unittest.TestCase):
-    def test_max_df_is_the_list_zero_to_n(self):
-        old = _engine(spatial_adjust_max_df=10)
-        new = _engine(spatial_adjust_df=list(range(11)))
-        self.assertEqual(old.spatial_adjust_df, new.spatial_adjust_df)
-        xy, y, rng = _field()
-        x = y + rng.normal(size=len(y))
-        for rule in ("exposure", "outcome"):
-            a = _engine(rule=rule, spatial_adjust_max_df=10)
-            b = _engine(rule=rule, spatial_adjust_df=range(11))
-            ra = a._spatial_selection(xy, y, None, x)
-            rb = b._spatial_selection(xy, y, None, x)
-            self.assertEqual(ra["df"], rb["df"])
-            self.assertEqual(ra["ic"], rb["ic"])
-            np.testing.assert_array_equal(ra["columns"], rb["columns"])
+class DefaultTests(unittest.TestCase):
 
     def test_the_selection_functions_default_to_every_level(self):
         xy, y, _ = _field()
@@ -75,14 +60,6 @@ class LegacyAliasTests(unittest.TestCase):
             sb.select_df_aic(y, basis)[0],
             sb.select_df_aic(y, basis, candidates=range(11))[0],
         )
-
-    def test_both_forms_are_refused(self):
-        with self.assertRaisesRegex(ValueError, "not both"):
-            _engine(spatial_adjust_max_df=5, spatial_adjust_df=[0, 5])
-        values = settings.defaults("fusion")
-        values.update(spatial_adjust_max_df=5, spatial_adjust_df=[0, 5])
-        with self.assertRaisesRegex(settings.SettingError, "not both"):
-            settings.check("fusion", values)
 
     def test_engine_default_is_the_log_spaced_list(self):
         self.assertEqual(_engine().spatial_adjust_df, (0, 1, 2, 3, 4, 6, 8, 11, 15, 20))
@@ -101,35 +78,6 @@ class LegacyAliasTests(unittest.TestCase):
             ("exposure_response_spline_df", exposure_response.SPLINE_DF),
         ):
             self.assertEqual(f[key].default, value, key)
-        unchanged = runners._non_default_options({"spatial_adjust_neighbours": 10})
-        self.assertEqual(unchanged, {})
-
-    def test_the_fingerprint_keeps_older_runs_hash(self):
-        base = dict(
-            buffer_meters=1000.0,
-            gvi_buffer_min_m=100.0,
-            gvi_buffer_max_m=1000.0,
-            gvi_buffer_step_m=100.0,
-            ndvi_buffer_min_m=100.0,
-            ndvi_buffer_max_m=1000.0,
-            ndvi_buffer_step_m=100.0,
-            cgi_formula="weighted_average",
-            covariate_columns=[],
-            whole_grid_scaling=True,
-            cgi_grid_spacing_m=50,
-            area_balanced_split=False,
-            test_size=0.25,
-            spatial_adjust_method="ks_aic",
-        )
-        fp = runners._fusion_config_fingerprint
-        self.assertEqual(
-            fp(**base, spatial_adjust_max_df=10),
-            fp(**base, spatial_adjust_df=list(range(11))),
-        )
-        self.assertNotEqual(fp(**base, spatial_adjust_max_df=10), fp(**base))
-        self.assertNotEqual(
-            fp(**base), fp(**base, spatial_options={"spatial_adjust_criterion": "bic"})
-        )
 
 
 class CandidateListTests(unittest.TestCase):
@@ -356,14 +304,6 @@ class SettingsRoundTripTests(unittest.TestCase):
         self.assertEqual(overrides["spatial_adjust_criterion"], "bic")
         self.assertEqual(overrides["spatial_paired_smooth"], "cgi")
         self.assertEqual(overrides["residualize_spline_df"], 5)
-
-    def test_the_older_maximum_resolves_to_a_list(self):
-        values = settings.check("fusion", {"spatial_adjust_max_df": 3})
-        self.assertEqual(settings.spatial_df_candidates(values), [0, 1, 2, 3])
-        self.assertEqual(
-            settings.spatial_df_candidates(settings.defaults("fusion")),
-            list(settings.SPATIAL_DF_CANDIDATES),
-        )
 
 
 if __name__ == "__main__":
