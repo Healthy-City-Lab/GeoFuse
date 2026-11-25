@@ -7099,6 +7099,7 @@ def render(output_dir: str) -> None:
                     wave_col_eff: str | None = None
                 else:
                     target_files_per_wave = {}
+                    target_columns_per_wave = {}
                     entity_id_col = opt_state["entity_id_col"] or ""
                     date_col_eff = opt_state["date_col"] or ""
                     wave_col_eff = opt_state["wave_col"]
