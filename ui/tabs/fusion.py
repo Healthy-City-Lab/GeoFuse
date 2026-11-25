@@ -2,7 +2,6 @@ import base64
 import html
 import io
 import os
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -14,11 +13,7 @@ import pandas as pd
 import rasterio
 import streamlit as st
 from branca.element import MacroElement
-from helpers import (
-    RESTART_SESSION_KEY,
-    file_size_mtime_fingerprint,
-    sanitize_gdf_attributes_for_json,
-)
+from helpers import RESTART_SESSION_KEY, sanitize_gdf_attributes_for_json
 from jinja2 import Template
 from map_preview import add_mixed_geojson_preview, add_outcome_colored_geometry_layer
 from PIL import Image as PILImage
@@ -36,7 +31,6 @@ from geofuse import settings as _gf_settings
 from geofuse.jobs.outer_splits import finite_or_none, spatial_label
 from geofuse.persistence import caches
 from geofuse.vector_io import (
-    geometry_sha256,
     list_gpkg_layer_names,
     read_vector_path,
     vector_format_from_path,
@@ -6406,6 +6400,128 @@ def _render_target_preview(
         st.error(f"Preview error: {e}")
 
 
+#: Study-panel values recorded under another name than their setting.
+_STUDY_SETTING_NAMES = {
+    "mixedlm_random_slope": "random_slope_time",
+    "mixedlm_time_fixed": "include_time_fixed_effect",
+}
+
+
+def _fusion_settings(
+    study_state: dict,
+    metric_state: dict,
+    *,
+    multi_objective: bool,
+    specificity_contrast: bool,
+    weight_column: str | None,
+) -> dict[str, Any]:
+    """The job's fusion settings table: the defaults, overridden by what the
+    study panel, the buffer ladders and the target section hold."""
+    table = _gf_settings.defaults("fusion")
+    for key, value in study_state.items():
+        key = _STUDY_SETTING_NAMES.get(key, key)
+        if key in table:
+            table[key] = value
+    for ch in ("gvi", "ndvi"):
+        for part in ("min", "max", "step"):
+            table[f"{ch}_buffer_{part}_m"] = metric_state[f"{ch}_buffer_{part}"]
+        table[f"{ch}_ladder_spacing"] = metric_state.get(f"{ch}_ladder_spacing", "linear")
+        table[f"{ch}_ladder_rungs"] = int(metric_state.get(f"{ch}_ladder_rungs", 15))
+    table["multi_objective_requested"] = bool(multi_objective)
+    table["specificity_contrast"] = bool(specificity_contrast)
+    table["weight_column"] = weight_column
+    return table
+
+
+def _fusion_job_spec(
+    *,
+    output_dir: str,
+    name: str,
+    target: str,
+    layer,
+    band: int,
+    vector: bool,
+    polygon: bool,
+    longitudinal: bool,
+    area_column: str | None,
+    opt_state: dict,
+    metric_state: dict,
+    settings: dict,
+    outcomes: list,
+    negative_controls: list,
+    covariate_types: dict,
+    covariates: list,
+    moderators: list,
+    comparators: list,
+    comparators_primary: list | None,
+):
+    """The job the command line would plan for this form (``plans.JobSpec``)."""
+    from geofuse.jobs.plans import JobSpec
+
+    def per_wave(files: list[tuple[str, list]]) -> dict[str, str]:
+        return {str(w): p for p, waves in files for w in waves}
+
+    if longitudinal:
+        mode = "longitudinal"
+    elif opt_state["cross_sectional_date_on"]:
+        mode = "year-aware"
+    else:
+        mode = "cross-sectional"
+    waves = []
+    if mode == "longitudinal" and opt_state["intake_mode"] == "wide":
+        waves = [
+            {
+                "file": wf["path"],
+                "label": wf["wave_label"],
+                "entity_column": wf["entity_col"],
+                "date_column": wf["date_col"],
+            }
+            for wf in opt_state["wide_files"]
+        ]
+    if mode == "cross-sectional":
+        gvi = metric_state["gvi_files"][0][0] if metric_state["gvi_files"] else None
+        ndvi = metric_state["ndvi_files"][0][0] if metric_state["ndvi_files"] else None
+    else:
+        gvi = per_wave(metric_state["gvi_files"])
+        ndvi = per_wave(metric_state["ndvi_files"])
+    options = {
+        "target": target,
+        "layer": layer,
+        "band": int(band),
+        "vector": bool(vector),
+        "polygon": bool(polygon),
+        "mode": mode,
+        "outcomes": list(outcomes),
+        "negative_controls": list(negative_controls),
+        "covariates": list(covariates),
+        "categorical": [c for c, t in covariate_types.items() if t == "categorical"],
+        "moderators": list(moderators),
+        "comparators": list(comparators),
+        "comparators_primary": list(comparators_primary or []),
+        "date_column": opt_state.get("date_col") or None,
+        "entity_column": opt_state.get("entity_id_col") or None,
+        "wave_column": opt_state.get("wave_col") or None,
+        "area_column": area_column or None,
+        "assign_by": "year" if opt_state.get("assign_by_year") else "wave",
+        "waves": waves,
+        "waves_found": list(opt_state["discovered_waves"]),
+        "gvi_files": gvi,
+        "ndvi_files": ndvi,
+    }
+    return JobSpec(
+        step="fusion",
+        kind="fusion",
+        name=name,
+        output_dir=output_dir,
+        sources=[target],
+        merged=False,
+        group=None,
+        options=options,
+        settings=settings,
+        preset=None,
+    )
+
+
 def render(output_dir: str) -> None:
     st.header("Metric Fusion & Optimization")
 
@@ -6744,13 +6860,6 @@ def render(output_dir: str) -> None:
     ndvi_ladder_rungs = int(metric_state.get("ndvi_ladder_rungs", 15))
     buffer_extent_m = float(max(gvi_buffer_max_m, ndvi_buffer_max_m))
 
-    # ── Metric-download defaults ────────────────────────────────
-    ndvi_auto_start = date(2023, 6, 1)
-    ndvi_auto_end = date(2023, 9, 30)
-    cache_metrics = False
-    ndvi_resolution_m = None
-    gvi_grid_spacing_m = None
-
     # ────────────────────────────────────────────────────────────
     # SECTION 4 — Study details (form)
     # ────────────────────────────────────────────────────────────
@@ -6820,7 +6929,7 @@ def render(output_dir: str) -> None:
             categorical_candidates=categorical_candidates,
         )
         st.divider()
-        _fus_run_spacer, _fus_run_col = st.columns([2.2, 1])
+        _, _fus_run_col = st.columns([2.2, 1])
         with _fus_run_col:
             fusion_run_clicked = st.button(
                 "🚀 Run Fusion Optimization",
@@ -6829,14 +6938,9 @@ def render(output_dir: str) -> None:
                 key="fusion_form_run_submit",
             )
 
-    # Pull study-state values into the legacy local names the submission
-    # block below still reads.
-    cgi_formula = study_state["cgi_formula"]
+    # The values the validation and the configuration summary read.
     covariate_columns = study_state["covariate_columns"]
     covariate_types = study_state.get("covariate_types") or {}
-    categorical_missing_param = str(
-        study_state.get("categorical_missing", _fs_default("categorical_missing"))
-    )
     moderator_columns_param = list(study_state.get("moderator_columns") or [])
     # Picked in the target section, so read from state; a control cannot also
     # be an outcome of this job.
@@ -6889,65 +6993,18 @@ def render(output_dir: str) -> None:
         *negative_controls_param,
     }
     comparator_clash = sorted(c for c in comparators_param if c in taken_cols)
-    exposure_iqr_param = study_state.get("exposure_iqr")
-    objective_metric = study_state["objective_metric"]
     test_size = study_state["test_size"]
-    split_seed = int(study_state.get("split_seed", 42))
-    n_bins = study_state["n_bins"]
-    resume_existing_study = study_state["resume_existing_study"]
-    run_standalones = study_state["run_standalones"]
-    lon_random_slope = study_state["mixedlm_random_slope"]
-    lon_include_time_fixed = study_state["mixedlm_time_fixed"]
-    lon_decline_between = study_state.get("decline_average_exposure", False)
-    lon_decline_within = study_state.get("decline_exposure_change", False)
-    lon_association_target = study_state.get("association_target", "level")
-    lon_wave_fe = study_state.get("include_wave_fixed_effects", True)
     lon_area_col = study_state.get("area_id_col") or None
-    cgi_grid_spacing_m_param = study_state.get("cgi_grid_spacing_m")
-    exposure_params = {
-        k: study_state.get(k, _fs_default(k))
-        for k in (
-            "exposure_kernel",
-            "exposure_radius_m",
-            "exposure_plateau_m",
-            "exposure_sigma_m",
-        )
-    }
-    whole_grid_scaling_param = bool(study_state.get("whole_grid_scaling", False))
-    area_balanced_split_param = bool(study_state.get("area_balanced_split", False))
-    residualize_method_param = str(study_state.get("residualize_method", "linear"))
-    spatial_adjust_method_param = str(study_state.get("spatial_adjust_method", "none"))
-    spatial_adjust_df_param = study_state.get("spatial_adjust_df")
-    if spatial_adjust_df_param is None:
-        spatial_adjust_df_param = _gf_settings.spatial_df_candidates(study_state)
-    spatial_adjust_eps_m_param = study_state.get("spatial_adjust_eps_m")
-    spatial_split_param = bool(study_state.get("spatial_split", False))
-    spatial_block_size_m_param = study_state.get("spatial_block_size_m")
-    spatial_split_mode_param = str(study_state.get("spatial_split_mode", "stripe"))
-    n_spatial_blocks_param = study_state.get("n_spatial_blocks")
     channel_set_param = str(study_state.get("channel_set", "ndvi + gvi"))
     index_form_param = str(study_state.get("index_form", "sweep"))
     sweep_splits_param = int(study_state.get("sweep_splits", 40))
-    outer_splits_param = int(study_state.get("outer_splits", 1))
-    outer_comparators_param = str(study_state.get("outer_comparators", "primary"))
     discovery_reps_param = int(study_state.get("discovery_reps", 5))
     discovery_shuffles_param = int(study_state.get("discovery_shuffles", 12))
     gain_splits_param = int(study_state.get("gain_splits", 20))
     null_calibration_runs_param = int(study_state.get("null_calibration_runs", 16))
     posterior_draws_param = int(study_state.get("posterior_draws", 800))
-    posterior_warmup_param = int(
-        study_state.get("posterior_warmup", posterior_draws_param)
-    )
     posterior_chains_param = int(study_state.get("posterior_chains", 4))
     radius_prior_param = str(study_state.get("radius_prior", "rungs"))
-    gvi_min_coverage_param = float(
-        study_state.get("gvi_min_coverage", _fs_default("gvi_min_coverage"))
-    )
-    check_collinearity_param = bool(study_state.get("check_collinearity", False))
-    vif_threshold_param = float(study_state.get("vif_threshold", 10.0))
-    drop_collinear_channels_param = bool(
-        study_state.get("drop_collinear_channels", False)
-    )
 
     # ────────────────────────────────────────────────────────────
     # Run controls and progress
@@ -7017,167 +7074,6 @@ def render(output_dir: str) -> None:
         else:
             if objective_size is not None:
                 st.warning(objective_size[1])
-            # ── Build LongitudinalSpec (or None) ────────
-            from geofuse.longitudinal import LongitudinalSpec as _LonSpec
-            from geofuse.longitudinal import validate_spec as _validate_lon_spec
-
-            def _per_wave_file_map(
-                channel_files: list[tuple[str, list]],
-            ) -> dict[str, str]:
-                """Flatten [(path, [waves])] to {wave: path}."""
-                out: dict[str, str] = {}
-                for fp, assigned in channel_files:
-                    for w in assigned:
-                        out[str(w)] = fp
-                return out
-
-            longitudinal_spec_payload: dict | None = None
-            veg_path: str | None = None
-            ndvi_path: str | None = None
-            spec_errs: list[str] = []
-
-            if is_longitudinal:
-                intake = opt_state["intake_mode"]
-                wave_labels = tuple(opt_state["discovered_waves"])
-                gvi_per_wave = _per_wave_file_map(metric_state["gvi_files"])
-                ndvi_per_wave = _per_wave_file_map(metric_state["ndvi_files"])
-                # GVI multi-band raster (or vector) fills both veg + terrain
-                # channels for each wave; the engine's per-channel loader
-                # picks the right band based on the channel name.
-                greenery_files = {
-                    "veg": dict(gvi_per_wave),
-                    "terrain": dict(gvi_per_wave),
-                    "ndvi": dict(ndvi_per_wave),
-                }
-                if intake == "wide":
-                    wide_files = opt_state["wide_files"]
-                    if len(wide_files) < 1:
-                        spec_errs.append(
-                            "Wide-mode longitudinal requires at least one per-wave file."
-                        )
-                    if wide_files:
-                        # Use the first file's column choices as canonical;
-                        # the runner reads each per-wave file as-is and the
-                        # engine joins on these names.
-                        canonical_entity = wide_files[0]["entity_col"]
-                        canonical_date = wide_files[0]["date_col"]
-                        mismatches = [
-                            wf["wave_label"]
-                            for wf in wide_files[1:]
-                            if wf["entity_col"] != canonical_entity
-                            or wf["date_col"] != canonical_date
-                        ]
-                        if mismatches:
-                            st.warning(
-                                "⚠️ Wide-mode files use mixed column names; "
-                                "first file's columns ({}, {}) are canonical. "
-                                "Mismatched waves: {}".format(
-                                    canonical_entity,
-                                    canonical_date,
-                                    ", ".join(mismatches),
-                                )
-                            )
-                        target_files_per_wave = {
-                            wf["wave_label"]: wf["path"] for wf in wide_files
-                        }
-                        # Intake uses the canonical pair; keeping each file's
-                        # own choice lets the setup form be restored exactly.
-                        target_columns_per_wave = {
-                            wf["wave_label"]: {
-                                "entity_col": wf["entity_col"],
-                                "date_col": wf["date_col"],
-                            }
-                            for wf in wide_files
-                        }
-                        entity_id_col = canonical_entity
-                        date_col_eff = canonical_date
-                    else:
-                        target_files_per_wave = {}
-                        target_columns_per_wave = {}
-                        entity_id_col = ""
-                        date_col_eff = ""
-                    wave_col_eff: str | None = None
-                else:
-                    target_files_per_wave = {}
-                    target_columns_per_wave = {}
-                    entity_id_col = opt_state["entity_id_col"] or ""
-                    date_col_eff = opt_state["date_col"] or ""
-                    wave_col_eff = opt_state["wave_col"]
-
-                # Year-keyed assignment: wave labels are the calendar years and
-                # each row's wave comes from its own measurement date, so no
-                # wave column is consulted.
-                assign_by_year = bool(opt_state.get("assign_by_year"))
-                if assign_by_year:
-                    wave_col_eff = None
-
-                spec = _LonSpec(
-                    intake_mode=intake,  # type: ignore[arg-type]
-                    entity_id_col=entity_id_col,
-                    wave_labels=wave_labels,
-                    wave_col=wave_col_eff,
-                    date_col=date_col_eff or "measurement_date",
-                    greenery_files=greenery_files,
-                    target_files_per_wave=target_files_per_wave,
-                    target_columns_per_wave=target_columns_per_wave,
-                    scoring_metric=objective_metric,
-                    include_time_fixed_effect=lon_include_time_fixed,
-                    random_slope_time=lon_random_slope,
-                    association_target=str(lon_association_target),
-                    include_wave_fixed_effects=bool(lon_wave_fe),
-                    area_id_col=lon_area_col,
-                    decline_average_exposure=bool(lon_decline_between),
-                    decline_exposure_change=bool(lon_decline_within),
-                    derive_wave_from_date=assign_by_year,
-                )
-                spec_errs += _validate_lon_spec(spec)
-                if spec_errs:
-                    st.error(
-                        "Mixed-effects spec is invalid:\n- " + "\n- ".join(spec_errs)
-                    )
-                    st.stop()
-                longitudinal_spec_payload = spec.to_payload()
-
-            elif opt_state["cross_sectional_date_on"]:
-                # Year-aware cross-sectional: same per-wave cache pipeline
-                # as longitudinal, but with an OLS scoring metric and a
-                # synthesised entity/year column derived in the runner.
-                wave_labels = tuple(opt_state["discovered_waves"])
-                gvi_per_wave = _per_wave_file_map(metric_state["gvi_files"])
-                ndvi_per_wave = _per_wave_file_map(metric_state["ndvi_files"])
-                greenery_files = {
-                    "veg": dict(gvi_per_wave),
-                    "terrain": dict(gvi_per_wave),
-                    "ndvi": dict(ndvi_per_wave),
-                }
-                spec = _LonSpec(
-                    intake_mode="long",  # type: ignore[arg-type]
-                    entity_id_col="_gf_entity",
-                    wave_labels=wave_labels,
-                    wave_col="_gf_year",
-                    date_col=opt_state["date_col"] or "",
-                    greenery_files=greenery_files,
-                    target_files_per_wave={},
-                    scoring_metric=objective_metric,
-                    derive_wave_from_date=True,
-                )
-                spec_errs = _validate_lon_spec(spec)
-                if spec_errs:
-                    st.error(
-                        "Year-aware cross-sectional spec is invalid:\n- "
-                        + "\n- ".join(spec_errs)
-                    )
-                    st.stop()
-                longitudinal_spec_payload = spec.to_payload()
-
-            else:
-                # Plain cross-sectional: one file per channel goes directly
-                # to the runner's veg_path / ndvi_path; no spec.
-                if metric_state["gvi_files"]:
-                    veg_path = metric_state["gvi_files"][0][0]
-                if metric_state["ndvi_files"]:
-                    ndvi_path = metric_state["ndvi_files"][0][0]
-
             # ── Configuration summary ───────────────────
             fusion_multi_objective = (
                 multi_objective_requested
@@ -7277,186 +7173,53 @@ def render(output_dir: str) -> None:
             store = get_job_store()
             executor = get_job_executor()
 
-            job_target_band = int(
-                st.session_state.get("fusion_target_band", target_band)
-            )
-            target_geom_sha = (
-                geometry_sha256(preview_vector_gdf)
-                if is_vector_target and preview_vector_gdf is not None
-                else None
-            )
+            # The job, laid out as the command line plans it.
+            from geofuse.jobs import plans as _plans
 
-            # Canonical run configuration — every ``run_fusion`` setting that
-            # isn't a file path or runtime object. Recorded verbatim and seeded
-            # back into the form on re-run (see ``_FUSION_RUN_CONFIG_KEYS`` /
-            # ``_seed_fusion_form``) so a re-run can never silently fall back
-            # to a default for a forgotten setting.
-            run_config = {
-                "buffer_meters": float(buffer_extent_m),
-                "gvi_buffer_min_m": float(gvi_buffer_min_m),
-                "gvi_buffer_max_m": float(gvi_buffer_max_m),
-                "gvi_buffer_step_m": float(gvi_buffer_step_m),
-                "ndvi_buffer_min_m": float(ndvi_buffer_min_m),
-                "ndvi_buffer_max_m": float(ndvi_buffer_max_m),
-                "ndvi_buffer_step_m": float(ndvi_buffer_step_m),
-                "gvi_ladder_spacing": str(gvi_ladder_spacing),
-                "gvi_ladder_rungs": int(gvi_ladder_rungs),
-                "ndvi_ladder_spacing": str(ndvi_ladder_spacing),
-                "ndvi_ladder_rungs": int(ndvi_ladder_rungs),
-                "ndvi_resolution_m": ndvi_resolution_m,
-                "gvi_grid_spacing_m": gvi_grid_spacing_m,
-                "n_bins": int(n_bins),
-                "cache_metrics": bool(cache_metrics),
-                "test_size": float(test_size),
-                "split_seed": int(split_seed),
-                "objective_metric": objective_metric,
-                "residualize_method": residualize_method_param,
-                **{
-                    k: study_state.get(k, _fs_default(k))
-                    for k in (
-                        "residualize_spline_df",
-                        "residualize_spline_min_unique",
-                        "exposure_response_spline_df",
+            try:
+                submission = _plans.build(
+                    _fusion_job_spec(
+                        output_dir=output_dir,
+                        name=os.path.splitext(target_display_name)[0],
+                        target=tmp_target_path,
+                        layer=target_layer_for_engine,
+                        band=int(st.session_state.get("fusion_target_band", target_band)),
+                        vector=is_vector_target,
+                        polygon=is_polygon_target_ui,
+                        longitudinal=is_longitudinal,
+                        area_column=lon_area_col,
+                        opt_state=opt_state,
+                        metric_state=metric_state,
+                        settings=_fusion_settings(
+                            study_state,
+                            metric_state,
+                            multi_objective=fusion_multi_objective,
+                            specificity_contrast=specificity_contrast_param,
+                            weight_column=weight_column_param,
+                        ),
+                        outcomes=target_outcome_columns,
+                        negative_controls=negative_controls_param,
+                        covariate_types=dict(covariate_types or {}),
+                        covariates=list(covariate_columns or []),
+                        moderators=moderator_columns_param,
+                        comparators=comparators_param,
+                        comparators_primary=comparators_primary_param,
                     )
-                },
-                "ndvi_start_date": ndvi_auto_start.isoformat(),
-                "ndvi_end_date": ndvi_auto_end.isoformat(),
-                "ndvi_project_id": None,
-                "multi_objective_requested": fusion_multi_objective,
-                "target_display_name": target_display_name,
-                "resume_existing_study": resume_existing_study,
-                "cgi_formula": cgi_formula,
-                "covariate_columns": list(covariate_columns or []),
-                "covariate_types": dict(covariate_types or {}),
-                "categorical_missing": categorical_missing_param,
-                "moderator_columns": list(moderator_columns_param),
-                "negative_controls": negative_controls_param,
-                "specificity_contrast": specificity_contrast_param,
-                "comparators": comparators_param,
-                "comparators_primary": comparators_primary_param,
-                "exposure_iqr": (
-                    float(exposure_iqr_param) if exposure_iqr_param else None
-                ),
-                # One standalone per channel of the set the job runs, so the
-                # monitor's step list matches the channels actually studied.
-                "standalone_channels": (
-                    list(_CHANNEL_SETS[channel_set_param]) if run_standalones else []
-                ),
-                "longitudinal_spec_payload": longitudinal_spec_payload,
-                **exposure_params,
-                "cgi_grid_spacing_m": (
-                    int(cgi_grid_spacing_m_param)
-                    if cgi_grid_spacing_m_param is not None
-                    else None
-                ),
-                # Composite [0, 1] scaling: user-chosen for vector targets;
-                # raster targets keep the long-standing normalized output.
-                "whole_grid_scaling": (
-                    bool(whole_grid_scaling_param) if is_vector_target else True
-                ),
-                "write_composite_map": bool(
-                    study_state.get("write_composite_map", False)
-                ),
-                "area_balanced_split": (
-                    area_balanced_split_param if is_polygon_target_ui else False
-                ),
-                # Spatial-confounding adjustment applies to vector targets only.
-                "spatial_adjust_method": (
-                    spatial_adjust_method_param if is_vector_target else "none"
-                ),
-                # Always a value: the runner reads a missing one as a job
-                # recorded before the select setting existed.
-                "spatial_adjust_select": study_state.get(
-                    "spatial_adjust_select", _fs_default("spatial_adjust_select")
-                ),
-                "spatial_adjust_df": list(spatial_adjust_df_param),
-                "spatial_adjust_eps_m": (
-                    spatial_adjust_eps_m_param if is_vector_target else None
-                ),
-                **{
-                    k: study_state.get(k, _fs_default(k))
-                    for k in (
-                        "spatial_adjust_criterion",
-                        "spatial_adjust_neighbours",
-                        "spatial_adjust_knots_min",
-                        "spatial_adjust_knots_max",
-                        "spatial_paired_smooth",
-                        "spatial_adjust_scale_m",
-                        "spatial_adjust_min_component",
-                        "spatial_tune_scale_m",
-                        "spatial_tune_method",
-                        "spatial_tune_select",
-                        "spatial_plus_groups_column",
-                        "spatial_plus_k",
-                        "spatial_plus_criterion",
-                        "spatial_plus_checks",
-                        "spatial_plus_step1_covariates",
-                        "spatial_select_scales_m",
-                        "spatial_select_criterion",
-                        "spatial_select_controls",
-                    )
-                },
-                # Spatial block validation applies to vector targets only;
-                # raster targets keep the row-level stratified split.
-                "spatial_split": (
-                    bool(spatial_split_param) if is_vector_target else False
-                ),
-                "spatial_block_size_m": (
-                    spatial_block_size_m_param if is_vector_target else None
-                ),
-                "spatial_split_mode": (
-                    spatial_split_mode_param
-                    if is_vector_target and spatial_split_param
-                    else "stripe"
-                ),
-                "n_spatial_blocks": (
-                    n_spatial_blocks_param if is_vector_target else None
-                ),
-                "channel_set": channel_set_param,
-                "index_form": index_form_param,
-                "sweep_splits": int(sweep_splits_param),
-                "outer_splits": int(outer_splits_param),
-                "outer_comparators": outer_comparators_param,
-                "discovery_reps": int(discovery_reps_param),
-                "discovery_shuffles": int(discovery_shuffles_param),
-                "gain_splits": int(gain_splits_param),
-                "null_calibration_runs": int(null_calibration_runs_param),
-                "posterior_draws": int(posterior_draws_param),
-                "posterior_warmup": int(posterior_warmup_param),
-                "posterior_chains": int(posterior_chains_param),
-                **{
-                    k: study_state.get(k, _fs_default(k))
-                    for k in (
-                        "synergy_warm_start",
-                        "outer_warm_start",
-                        "outer_posterior_draws",
-                        "outer_posterior_warmup",
-                        "outer_posterior_chains",
-                        "outer_report",
-                        "outer_null_runs",
-                        "outer_null_kind",
-                        "outer_null_group",
-                        "outer_null_stop_after",
-                        "outer_null_stop_low",
-                        "outer_null_stop_high",
-                        "outer_null_workers",
-                        "fixed_iqr",
-                        "weight_search",
-                    )
-                },
-                "weight_column": weight_column_param,
-                "radius_prior": radius_prior_param,
-                "gvi_min_coverage": gvi_min_coverage_param,
-                "check_collinearity": bool(check_collinearity_param),
-                "vif_threshold": float(vif_threshold_param),
-                "drop_collinear_channels": drop_collinear_channels_param,
-            }
-            _missing = [k for k in _FUSION_RUN_CONFIG_KEYS if k not in run_config]
-            if _missing:
-                raise RuntimeError(
-                    f"run_config is missing keys {_missing}; refusing to submit a "
-                    "job whose settings wouldn't round-trip on restart."
                 )
+            except _plans.PlanError as exc:
+                st.error(f"❌ {exc}")
+                st.stop()
+            run_kwargs = submission.kwargs["run_kwargs"]
+            # A target read from an archive or a dataset folder runs from the
+            # form's copy of it and keeps the source's name.
+            run_kwargs["target_cleanup_dir"] = (
+                target_mat.cleanup_dir if target_mat else None
+            )
+            run_kwargs["target_cleanup_file"] = (
+                target_mat.cleanup_file if target_mat else None
+            )
+            run_kwargs["target_display_name"] = target_display_name
+            submission.params["target_display_name"] = target_display_name
 
             if st.session_state.get("fusion_clear_preaggr"):
                 stale = caches.greenery_cache_files(output_dir)
@@ -7467,78 +7230,11 @@ def render(output_dir: str) -> None:
                     )
 
             fusion_record = store.submit(
-                type="fusion",
-                name=os.path.splitext(target_display_name)[0],
-                params={
-                    # Run settings — replayed verbatim on restart.
-                    **run_config,
-                    # File references + UI metadata — re-resolved on restart.
-                    "is_vector_target": is_vector_target,
-                    "outcome_columns": list(target_outcome_columns),
-                    "target_band": job_target_band,
-                    "target_layer": target_layer_for_engine,
-                    "geometry_sha256": target_geom_sha,
-                    "target_path": tmp_target_path,
-                    "target_fingerprint": file_size_mtime_fingerprint(tmp_target_path),
-                    # Canonical metric paths persisted under the UI-side
-                    # names (``gvi_*`` / ``ndvi_*``); the runner reads them
-                    # as ``veg_path`` / ``ndvi_path`` (legacy naming).
-                    "gvi_path": veg_path,
-                    "gvi_fingerprint": file_size_mtime_fingerprint(veg_path),
-                    "ndvi_path": ndvi_path,
-                    "ndvi_fingerprint": file_size_mtime_fingerprint(ndvi_path),
-                    "has_api_key": False,
-                    "metric_mode": "Upload Files",
-                },
+                type=submission.record_type,
+                name=submission.record_name,
+                params=submission.params,
             )
-            # Attach per-wave file fingerprints to the spec payload so the
-            # restart panel can detect drift on individual per-wave files.
-            if longitudinal_spec_payload is not None:
-                _fps: dict[str, dict[str, str]] = {
-                    "target": {},
-                    "veg": {},
-                    "terrain": {},
-                    "ndvi": {},
-                }
-                for _w, _p in (
-                    longitudinal_spec_payload.get("target_files_per_wave") or {}
-                ).items():
-                    _fps["target"][_w] = file_size_mtime_fingerprint(_p)
-                for _ch in ("veg", "terrain", "ndvi"):
-                    for _w, _p in (
-                        longitudinal_spec_payload.get("greenery_files", {}).get(_ch)
-                        or {}
-                    ).items():
-                        _fps[_ch][_w] = file_size_mtime_fingerprint(_p)
-                fusion_record.params.setdefault(
-                    "longitudinal_spec_payload", longitudinal_spec_payload
-                )
-                fusion_record.params["longitudinal_spec_payload"][
-                    "__file_fingerprints__"
-                ] = _fps
-            executor.submit_fusion_subprocess(
-                fusion_record,
-                dict(
-                    # File / runtime args (re-resolved each run); the rest of the
-                    # settings ride in verbatim via ``**run_config``.
-                    target_path=tmp_target_path,
-                    target_features_geojson=(
-                        tuple(target_outcome_columns) if is_vector_target else ()
-                    ),
-                    target_band=job_target_band if is_raster_target else 1,
-                    target_layer=(
-                        target_layer_for_engine if is_vector_target else None
-                    ),
-                    target_cleanup_dir=(target_mat.cleanup_dir if target_mat else None),
-                    target_cleanup_file=(
-                        target_mat.cleanup_file if target_mat else None
-                    ),
-                    veg_path=veg_path,
-                    ndvi_path=ndvi_path,
-                    output_dir=output_dir,
-                    **run_config,
-                ),
-            )
+            executor.submit_fusion_subprocess(fusion_record, run_kwargs)
 
             st.success("✅ Fusion job started! Check sidebar for progress.")
     # Results load on demand, from the **Load results** button on a job card.
