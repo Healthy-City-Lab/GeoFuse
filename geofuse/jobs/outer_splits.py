@@ -40,6 +40,7 @@ the first scale's rows are the primary ones.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -940,6 +941,8 @@ def summarise(
     def scale_order(text: str | None) -> tuple:
         if text is None or text == primary:
             return (0, 0.0)
+        if text == "selected":
+            return (1, -math.inf)
         return (2, 0.0) if text == "none" else (1, -float(text))
 
     out: list[dict] = []

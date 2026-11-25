@@ -4236,6 +4236,19 @@ def run_fusion(
                         ],
                         "outer_comparators": str(outer_comparators),
                         "specificity": specificity_report is not None,
+                        # Only a run over pattern scales names one, so the
+                        # resume files of the others keep their fingerprint.
+                        **(
+                            {
+                                "primary_scale": (
+                                    "selected"
+                                    if selected_scale
+                                    else _outer.scale_text(spatial_scales[0])
+                                )
+                            }
+                            if selected_scale or spatial_scales
+                            else {}
+                        ),
                     },
                     split_kwargs={
                         "test_size": test_size,

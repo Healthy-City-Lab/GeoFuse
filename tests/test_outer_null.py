@@ -254,6 +254,39 @@ class TestSummary(unittest.TestCase):
         self.assertAlmostEqual(row["calibrated_p"], (1 + 2) / (1 + 4))
         self.assertEqual(row["decision"], "ran all")
 
+    def test_a_scale_run_reads_the_primary_scale(self):
+        from geofuse.jobs import outer_splits
+
+        observed = [
+            {
+                "quantity": "held_out_beta",
+                "exposure": "cgi",
+                "alternative": "two-sided",
+                "spatial_scale_m": scale,
+                "corrected_p": p,
+            }
+            for scale, p in (("selected", 0.3), ("1500", 0.04), ("none", 0.01))
+        ]
+        records = [_record(i, p) for i, p in enumerate([0.01, 0.2, 0.5, 0.9])]
+        (row,) = outer_null.null_summary(records, observed, {}, "selected")
+        self.assertEqual(row["observed_corrected_p"], 0.3)
+        rows = [
+            {
+                "quantity": "held_out_beta",
+                "exposure": "cgi",
+                "split": k,
+                "test_share": 0.25,
+                "estimate": 0.1 + 0.01 * k,
+                "spatial_scale_m": scale,
+            }
+            for k in range(3)
+            for scale in ("selected", "1500", "none")
+        ]
+        for primary in (None, "selected"):
+            summary = outer_splits.summarise(rows, primary)
+            scales = [e["spatial_scale_m"] for e in summary]
+            self.assertEqual(scales, ["selected", "1500", "none"], primary)
+
     def test_the_rule_decides_once_the_first_nulls_are_done(self):
         rule = {"after": 3, "low": 0, "high": 2}
         done = [_record(0, 0.5), _record(2, 0.5)]
