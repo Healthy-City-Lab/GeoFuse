@@ -1421,32 +1421,63 @@ def render(output_dir: str) -> None:
                     return None
                 return options
 
+            from geofuse.jobs import plans as _plans
+
+            # The settings every job of this run shares; each date mode adds
+            # its own statistics and chains.
+            shared = {
+                **_settings_defaults("ndvi"),
+                "cloud_max": cloud_pct,
+                "resolution_m": resolution,
+                "buffer_m": buffer_m,
+                "satellite": satellite,
+                "coverage_rescue": coverage_rescue,
+                **{k: v for k, v in acquisition.items() if k != "preset"},
+                "save_geotiff": save_gt,
+                "save_gpkg": save_gp,
+                "save_geojson": save_gj,
+                "save_cluster_tiles": save_ct,
+            }
+
+            def _submit(unit, base_name, kind, mode, options, spec_options) -> None:
+                stats_key, chains_key = _plans._NDVI_MODE_SETTINGS[mode]
+                settings = {
+                    **shared,
+                    stats_key: list(options["temporal_reducers"]),
+                    chains_key: list(options.get("chains") or []),
+                }
+                merged = unit["merged"]
+                spec = _plans.JobSpec(
+                    step="ndvi",
+                    kind=kind,
+                    name=base_name,
+                    output_dir=output_dir,
+                    sources=(
+                        [ndvi_path_by_basename.get(fn) for fn in unit["sources"]]
+                        if merged
+                        else [ndvi_path_by_basename.get(unit["key"])]
+                    ),
+                    merged=merged,
+                    group=unit["key"] if merged else None,
+                    options={"mode": mode, **spec_options},
+                    settings=settings,
+                    preset=preset_in_force,
+                )
+                sub = _plans.build(spec, loaded=(unit["key"], unit["raw"], None))
+                record = store.submit(
+                    type=sub.record_type, name=sub.record_name, params=sub.params
+                )
+                getattr(executor, sub.method)(record, **sub.kwargs)
+
             for unit in _ndvi_units():
                 fname = unit["key"]
-                d = {"raw": unit["raw"]}
-                merged = unit["merged"]
                 cfg = st.session_state.ndvi_date_configs.get(fname, {})
                 # A merged group names its outputs from the group; a single file
                 # strips its extension so the monitor title is just the stem.
-                if merged:
+                if unit["merged"]:
                     base_name = sanitize_name_for_file(fname)
-                    ds_path = None
-                    src_paths = [
-                        ndvi_path_by_basename.get(fn) for fn in unit["sources"]
-                    ]
-                    src_fps = [file_size_mtime_fingerprint(pp) for pp in src_paths]
                 else:
                     base_name = os.path.splitext(fname)[0]
-                    ds_path = ndvi_path_by_basename.get(fname)
-                    src_paths, src_fps = [], []
-                ds_fp = file_size_mtime_fingerprint(ds_path)
-                merge_params = {
-                    "merged": merged,
-                    "group_name": fname if merged else None,
-                    "source_files": list(unit["sources"]),
-                    "source_paths": src_paths,
-                    "source_fingerprints": src_fps,
-                }
 
                 use_ranges = st.session_state.get(
                     f"ndvi_use_ranges_{fname}", cfg.get("use_ranges", True)
@@ -1480,50 +1511,19 @@ def render(output_dir: str) -> None:
                                 "start date must be on or before the end date."
                             )
                             continue
-                        output_name = (
-                            f"{base_name}_"
-                            f"{start_d.strftime('%Y%m%d')}_"
-                            f"{end_d.strftime('%Y%m%d')}"
-                        )
-                        record = store.submit(
-                            type="ndvi",
-                            name=base_name,
-                            params={
-                                "fname": fname,
-                                "input_path": ds_path,
-                                "input_fingerprint": ds_fp,
-                                "mode": "range",
+                        _submit(
+                            unit,
+                            base_name,
+                            "ndvi",
+                            "range",
+                            range_options,
+                            {
                                 "start_date": start_d.isoformat(),
                                 "end_date": end_d.isoformat(),
-                                "cloud_pct": cloud_pct,
-                                "resolution": resolution,
-                                "buffer_m": buffer_m,
-                                "output_name": output_name,
-                                "save_geotiff": save_gt,
-                                "save_gpkg": save_gp,
-                                "save_geojson": save_gj,
-                                "save_cluster_tiles": save_ct,
-                                "geometry_sha256": geometry_sha256(d["raw"]),
-                                **range_options,
-                                **merge_params,
+                                "output_name": f"{base_name}_"
+                                f"{start_d.strftime('%Y%m%d')}_"
+                                f"{end_d.strftime('%Y%m%d')}",
                             },
-                        )
-                        executor.submit_ndvi_subprocess(
-                            record,
-                            fname=fname,
-                            dataset_data=d,
-                            start_date=start_d.isoformat(),
-                            end_date=end_d.isoformat(),
-                            cloud_pct=cloud_pct,
-                            resolution=resolution,
-                            buffer_m=buffer_m,
-                            output_name=output_name,
-                            output_dir=output_dir,
-                            save_geotiff=save_gt,
-                            save_gpkg=save_gp,
-                            save_geojson=save_gj,
-                            save_cluster_tiles=save_ct,
-                            **range_options,
                         )
                         jobs_started += 1
 
@@ -1544,51 +1544,25 @@ def render(output_dir: str) -> None:
                         target_date = st.session_state.get(
                             f"ndvi_sd_{fname}_{i}", d_def
                         )
-                        start_d = target_date - timedelta(days=window_days)
-                        end_d = min(
-                            target_date + timedelta(days=window_days),
-                            date.today(),
-                        )
-                        output_name = f"{base_name}_{target_date.strftime('%Y%m%d')}"
-                        record = store.submit(
-                            type="ndvi",
-                            name=base_name,
-                            params={
-                                "fname": fname,
-                                "input_path": ds_path,
-                                "input_fingerprint": ds_fp,
-                                "mode": "specific",
+                        _submit(
+                            unit,
+                            base_name,
+                            "ndvi",
+                            "specific",
+                            specific_options,
+                            {
                                 "target_date": target_date.isoformat(),
                                 "window_days": window_days,
-                                "cloud_pct": cloud_pct,
-                                "resolution": resolution,
-                                "buffer_m": buffer_m,
-                                "output_name": output_name,
-                                "save_geotiff": save_gt,
-                                "save_gpkg": save_gp,
-                                "save_geojson": save_gj,
-                                "save_cluster_tiles": save_ct,
-                                "geometry_sha256": geometry_sha256(d["raw"]),
-                                **specific_options,
-                                **merge_params,
+                                "start_date": (
+                                    target_date - timedelta(days=window_days)
+                                ).isoformat(),
+                                "end_date": min(
+                                    target_date + timedelta(days=window_days),
+                                    date.today(),
+                                ).isoformat(),
+                                "output_name": f"{base_name}_"
+                                f"{target_date.strftime('%Y%m%d')}",
                             },
-                        )
-                        executor.submit_ndvi_subprocess(
-                            record,
-                            fname=fname,
-                            dataset_data=d,
-                            start_date=start_d.isoformat(),
-                            end_date=end_d.isoformat(),
-                            cloud_pct=cloud_pct,
-                            resolution=resolution,
-                            buffer_m=buffer_m,
-                            output_name=output_name,
-                            output_dir=output_dir,
-                            save_geotiff=save_gt,
-                            save_gpkg=save_gp,
-                            save_geojson=save_gj,
-                            save_cluster_tiles=save_ct,
-                            **specific_options,
                         )
                         jobs_started += 1
 
@@ -1617,45 +1591,17 @@ def render(output_dir: str) -> None:
                             "the end month."
                         )
                     elif column_options is not None:
-                        record = store.submit(
-                            type="ndvi_column",
-                            name=base_name,
-                            params={
-                                "fname": fname,
-                                "input_path": ds_path,
-                                "input_fingerprint": ds_fp,
-                                "mode": "column",
+                        _submit(
+                            unit,
+                            base_name,
+                            "ndvi_column",
+                            "column",
+                            column_options,
+                            {
                                 "date_column": date_col,
                                 "season_start_month": season_start,
                                 "season_end_month": season_end,
-                                "cloud_pct": cloud_pct,
-                                "resolution": resolution,
-                                "buffer_m": buffer_m,
-                                "save_geotiff": save_gt,
-                                "save_gpkg": save_gp,
-                                "save_geojson": save_gj,
-                                "save_cluster_tiles": save_ct,
-                                "geometry_sha256": geometry_sha256(d["raw"]),
-                                **column_options,
-                                **merge_params,
                             },
-                        )
-                        executor.submit_ndvi_column_subprocess(
-                            record,
-                            fname=fname,
-                            dataset_data=d,
-                            date_column=date_col,
-                            season_start_month=season_start,
-                            season_end_month=season_end,
-                            cloud_pct=cloud_pct,
-                            resolution=resolution,
-                            buffer_m=buffer_m,
-                            output_dir=output_dir,
-                            save_geotiff=save_gt,
-                            save_gpkg=save_gp,
-                            save_geojson=save_gj,
-                            save_cluster_tiles=save_ct,
-                            **column_options,
                         )
                         jobs_started += 1
 

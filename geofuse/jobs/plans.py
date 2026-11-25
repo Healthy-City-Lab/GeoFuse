@@ -660,11 +660,13 @@ def _merge_params(spec: JobSpec, fname: str) -> dict:
     }
 
 
-def _build_ndvi(spec: JobSpec, ee_project: str | None = None) -> Submission:
+def _build_ndvi(
+    spec: JobSpec, ee_project: str | None = None, loaded: tuple | None = None
+) -> Submission:
     from geofuse.vector_io import file_size_mtime_fingerprint, geometry_sha256
 
     s, o = spec.settings, spec.options
-    fname, raw, _ = _load_unit(spec)
+    fname, raw, _ = loaded or _load_unit(spec)
     ds_path = None if spec.merged else spec.sources[0]
     stats_key, chains_key = _NDVI_MODE_SETTINGS[o["mode"]]
     options = {
@@ -764,12 +766,17 @@ def _build_ndvi(spec: JobSpec, ee_project: str | None = None) -> Submission:
 
 
 def _build_gvi(
-    spec: JobSpec, *, model_path: str, api_key: str | None, pano_cache_db_path: str
+    spec: JobSpec,
+    *,
+    model_path: str,
+    api_key: str | None,
+    pano_cache_db_path: str,
+    loaded: tuple | None = None,
 ) -> Submission:
     from geofuse.vector_io import file_size_mtime_fingerprint, geometry_sha256
 
     s, o = spec.settings, spec.options
-    fname, raw, polygon = _load_unit(spec)
+    fname, raw, polygon = loaded or _load_unit(spec)
     gtype = "poly" if polygon else "point"
     if spec.merged:
         out_fname = f"{sanitize_name_for_file(spec.group)}.gpkg"
@@ -1239,16 +1246,19 @@ def build(
     api_key: str | None = None,
     pano_cache_db_path: str | None = None,
     ee_project: str | None = None,
+    loaded: tuple | None = None,
 ) -> Submission:
-    """The record and executor call the tab would make for ``spec``.
+    """The job record and executor call for ``spec``.
 
     ``api_key`` is the Street View key for an ``api`` download (never part of
     a spec); ``model_path`` defaults to the repository's segmentation model;
     ``ee_project`` is the Earth Engine project NDVI jobs initialise with
     (passed to the executor only when set, as the tab never sets one).
+    ``loaded`` is an NDVI or GVI unit's ``(fname, raw, polygon)`` when the
+    caller already holds it (the tabs), so the files are not read again.
     """
     if spec.kind in ("ndvi", "ndvi_column"):
-        return _build_ndvi(spec, ee_project)
+        return _build_ndvi(spec, ee_project, loaded)
     if spec.kind in ("gvi", "gvi_column", "gvi_merge"):
         from geofuse.persistence.caches import pano_db
 
@@ -1256,11 +1266,13 @@ def build(
         if spec.settings["download_mode"] == "api" and not key:
             raise PlanError(NO_STREETVIEW_KEY)
         builder = _build_gvi_merge if spec.kind == "gvi_merge" else _build_gvi
+        kwargs = {"loaded": loaded} if spec.kind != "gvi_merge" else {}
         return builder(
             spec,
             model_path=model_path or DEFAULT_MODEL_PATH,
             api_key=key,
             pano_cache_db_path=pano_cache_db_path or pano_db(),
+            **kwargs,
         )
     if spec.kind == "fusion":
         return _build_fusion(spec)
