@@ -289,6 +289,11 @@ class TestEveryRecordedSettingIsRestored(unittest.TestCase):
             # the first split's, as the form has no widget for either.
             "outer_posterior_warmup",
             "outer_posterior_chains",
+            # The spatial rule, the selection scales and the tuning inputs are
+            # restored from the method pair and their own widgets.
+            "spatial_adjust_select",
+            "spatial_select_scales_m",
+            "spatial_tune_method",
         }
         missing = [
             k

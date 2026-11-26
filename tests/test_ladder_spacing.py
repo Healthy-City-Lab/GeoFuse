@@ -80,7 +80,7 @@ class EngineLadderTests(unittest.TestCase):
         gvi, ndvi = eng._preaggr_radii()
         self.assertEqual(gvi, tuple(range(20, 501, 20)))
         self.assertEqual(ndvi, ms.ladder_radii(50, 2000, 50, spacing="log", rungs=12))
-        np.testing.assert_array_equal(eng._outer_radii_metres(gvi=False), ndvi)
+        self.assertEqual(eng._ladder("ndvi"), ndvi)
         self.assertEqual(eng._ladder_description("ndvi"), "log (12 rungs)")
         self.assertEqual(eng._ladder_description("gvi"), "linear (step 20 m)")
 
