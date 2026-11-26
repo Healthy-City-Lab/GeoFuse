@@ -6847,18 +6847,9 @@ def render(output_dir: str) -> None:
     if metric_state is None:
         return
 
-    # Legacy variables submission still reads — derived from metric_state.
-    gvi_buffer_min_m = metric_state["gvi_buffer_min"]
-    gvi_buffer_max_m = metric_state["gvi_buffer_max"]
-    gvi_buffer_step_m = metric_state["gvi_buffer_step"]
-    ndvi_buffer_min_m = metric_state["ndvi_buffer_min"]
-    ndvi_buffer_max_m = metric_state["ndvi_buffer_max"]
-    ndvi_buffer_step_m = metric_state["ndvi_buffer_step"]
-    gvi_ladder_spacing = metric_state.get("gvi_ladder_spacing", "linear")
-    gvi_ladder_rungs = int(metric_state.get("gvi_ladder_rungs", 15))
-    ndvi_ladder_spacing = metric_state.get("ndvi_ladder_spacing", "linear")
-    ndvi_ladder_rungs = int(metric_state.get("ndvi_ladder_rungs", 15))
-    buffer_extent_m = float(max(gvi_buffer_max_m, ndvi_buffer_max_m))
+    buffer_extent_m = float(
+        max(metric_state["gvi_buffer_max"], metric_state["ndvi_buffer_max"])
+    )
 
     # ────────────────────────────────────────────────────────────
     # SECTION 4 — Study details (form)
@@ -7055,8 +7046,9 @@ def render(output_dir: str) -> None:
             st.error(
                 "❌ Add at least one outcome column from the vector target attributes."
             )
-        elif (
-            gvi_buffer_min_m > gvi_buffer_max_m or ndvi_buffer_min_m > ndvi_buffer_max_m
+        elif any(
+            metric_state[f"{ch}_buffer_min"] > metric_state[f"{ch}_buffer_max"]
+            for ch in ("gvi", "ndvi")
         ):
             st.error(
                 "❌ Each modality's minimum buffer must be less than or equal to its maximum buffer."
@@ -7111,30 +7103,18 @@ def render(output_dir: str) -> None:
                         "**Discovered years / waves:** "
                         + ", ".join(f"`{w}`" for w in opt_state["discovered_waves"])
                     )
-                for ch_name, lo_m, hi_m, step_m, spacing_m, rungs_m in (
-                    (
-                        "GVI",
-                        gvi_buffer_min_m,
-                        gvi_buffer_max_m,
-                        gvi_buffer_step_m,
-                        gvi_ladder_spacing,
-                        gvi_ladder_rungs,
-                    ),
-                    (
-                        "NDVI",
-                        ndvi_buffer_min_m,
-                        ndvi_buffer_max_m,
-                        ndvi_buffer_step_m,
-                        ndvi_ladder_spacing,
-                        ndvi_ladder_rungs,
-                    ),
-                ):
+                for ch in ("gvi", "ndvi"):
+                    rungs = int(metric_state.get(f"{ch}_ladder_rungs", 15))
                     detail = (
-                        f"log-spaced, {rungs_m} rungs"
-                        if spacing_m == "log"
-                        else f"step {step_m}"
+                        f"log-spaced, {rungs} rungs"
+                        if metric_state.get(f"{ch}_ladder_spacing", "linear") == "log"
+                        else f"step {metric_state[f'{ch}_buffer_step']}"
                     )
-                    st.write(f"**{ch_name} buffers (m):** {lo_m} – {hi_m} ({detail})")
+                    st.write(
+                        f"**{ch.upper()} buffers (m):** "
+                        f"{metric_state[f'{ch}_buffer_min']} – "
+                        f"{metric_state[f'{ch}_buffer_max']} ({detail})"
+                    )
                 if negative_controls_param:
                     st.write(
                         "**Negative controls:** "

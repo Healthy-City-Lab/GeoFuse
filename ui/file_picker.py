@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,8 +68,7 @@ FT_VECTOR_OR_RASTER = [
 
 @dataclass(frozen=True)
 class PickedDataset:
-    """Minimal wrapper around a real filesystem path so callers can swap in
-    where they used to receive a ``MaterializedDataset``.
+    """A real filesystem path handed to the engines as a target dataset.
 
     ``cleanup_dir`` / ``cleanup_file`` are always ``None`` — the file lives
     at its user-chosen location and the toolbox never copies or deletes it.
@@ -219,10 +218,6 @@ def _browse_cb(
         st.session_state[key] = picked[0]
 
 
-def _clear_path_cb(key: str) -> None:
-    st.session_state.pop(key, None)
-
-
 def _manual_path_cb(key: str, widget_key: str, multi: bool) -> None:
     """Accept a typed path as if it had come from the dialog."""
     raw = (st.session_state.get(widget_key) or "").strip().strip('"')
@@ -309,38 +304,6 @@ def _render_path_chip(path: str, *, key: str, on_remove, args: tuple) -> None:
                 on_click=on_remove,
                 args=args,
             )
-
-
-def pick_file_path(
-    label: str,
-    *,
-    key: str,
-    file_types: Sequence[tuple[str, str]] = FT_VECTOR_OR_RASTER,
-    initial_dir: str | None = None,
-    help_text: str | None = None,
-) -> str | None:
-    """Render a "Browse..." button; return the currently-selected path.
-
-    The button gets ``help_text`` as a native hover tooltip (no inline text
-    block). When the user picks a file the OS dialog returns its absolute
-    path; the chip with a ✕ remove button renders **below** the button row
-    so the layout stays tight. Returns the current selection or ``None``.
-    """
-    st.button(
-        f"📂 {label}",
-        key=f"{key}__btn",
-        help=help_text,
-        on_click=_browse_cb,
-        args=(key, label, file_types, initial_dir, False),
-    )
-    _render_manual_fallback(key, widget_key=f"{key}__manual", multi=False)
-
-    current = st.session_state.get(key) or None
-    if current:
-        _render_path_chip(
-            current, key=f"{key}__rm", on_remove=_clear_path_cb, args=(key,)
-        )
-    return current
 
 
 def pick_multiple_paths(
@@ -490,30 +453,3 @@ def path_to_dataset(path: str) -> PickedDataset:
     return PickedDataset(
         path=path, is_vector=is_vec, display_name=os.path.basename(path)
     )
-
-
-def fallback_uploader_to_path(
-    label: str,
-    *,
-    key: str,
-    accepted_extensions: Iterable[str] | None = None,
-    persist_dir: str | None = None,
-) -> str | None:
-    """Streamlit ``file_uploader`` fallback for remote deployments.
-
-    Writes the uploaded bytes to ``persist_dir`` (default
-    ``output_results/uploads/<basename>``) so the resulting path is stable
-    across the session and the engine can read from it like any other
-    on-disk input. Returns the persisted path or ``None``.
-    """
-    persist_dir = persist_dir or os.path.join("output_results", "uploads")
-    os.makedirs(persist_dir, exist_ok=True)
-    types = list(accepted_extensions) if accepted_extensions else None
-    up = st.file_uploader(label, key=f"{key}__upload", type=types)
-    if up is None:
-        return st.session_state.get(key)
-    dest = os.path.join(persist_dir, Path(up.name).name)
-    with open(dest, "wb") as f:
-        f.write(up.getvalue())
-    st.session_state[key] = dest
-    return dest

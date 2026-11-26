@@ -10,6 +10,7 @@ import rasterio
 import streamlit as st
 from helpers import (
     RESTART_SESSION_KEY,
+    discover_years,
     file_size_mtime_fingerprint,
     generate_clustered_grid,
     load_vector_paths,
@@ -58,15 +59,8 @@ def _gvi_dataset_uses_raster_grid(dataset: dict, buffer_m: float) -> bool:
     return dataset.get("type") == "point" and buffer_m > 0
 
 
-def _gvi_upload_signature(uploaded_files) -> tuple[tuple[str, int], ...] | None:
-    """Stable fingerprint for the file uploader selection (None = widget not committed)."""
-    if uploaded_files is None:
-        return None
-    return tuple((str(f.name), int(getattr(f, "size", 0) or 0)) for f in uploaded_files)
-
-
 def _gvi_path_signature(paths) -> tuple[tuple[str, int], ...] | None:
-    """Path-input variant of :func:`_gvi_upload_signature` — basename + size."""
+    """Stable fingerprint of the picked paths: basename + size (None = none picked)."""
     if paths is None:
         return None
     out: list[tuple[str, int]] = []
@@ -330,14 +324,12 @@ _GVI_PRESET_CAPTURE_KEYS = {
 
 def _seed_gvi_settings() -> None:
     for key, value in _GVI_SETTING_DEFAULTS.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
+        st.session_state.setdefault(key, value)
 
 
 def _seed(key: str, value) -> None:
     """Give a widget its starting value through session state."""
-    if key not in st.session_state:
-        st.session_state[key] = value
+    st.session_state.setdefault(key, value)
 
 
 def _capture_defaults() -> dict:
@@ -923,17 +915,6 @@ def _gvi_units() -> list[dict]:
     return units
 
 
-def _gvi_discover_years(gdf, col: str) -> list[str]:
-    """Unique years in ``col`` as sorted string labels (fusion-style preview)."""
-    try:
-        from geofuse.longitudinal import parse_date_column
-
-        years = parse_date_column(gdf[col]).dt.year.dropna().astype(int).unique()
-        return [str(y) for y in sorted(years)]
-    except Exception:
-        return []
-
-
 @st.fragment
 def _render_gvi_date_config() -> None:
     """Per-file capture-date configuration in its own section, one expander per
@@ -993,7 +974,7 @@ def _render_gvi_date_config() -> None:
                         key=f"gvi_col_{key}",
                         help="Accepts ISO dates, year+month, year-only, or numeric years.",
                     )
-                    years = _gvi_discover_years(raw, cfg["date_column"])
+                    years = discover_years(raw, cfg["date_column"])
                     if years:
                         st.caption("Years found: " + ", ".join(f"`{y}`" for y in years))
                     else:
@@ -1841,12 +1822,8 @@ def render(output_dir: str, parent_dir: str) -> None:
                     ).add_to(m_result)
                     res_bounds.append([left, bottom, right, top])
 
-                # Raster overlay rendering:
-                #   * Legacy single-TIF outputs use the on-disk grid directly.
-                #   * GeoPackage-only outputs synthesise a small grid from the
-                #     points' bbox via :func:`rasterize_points_for_preview`.
-                # In both cases the rest of the pipeline (colormap + PNG +
-                # ImageOverlay) is identical.
+                # A result with a raster grid is drawn as an image overlay;
+                # GeoPackage-only results are drawn as points.
                 if has_single_raster:
                     from rasterio.transform import rowcol
 

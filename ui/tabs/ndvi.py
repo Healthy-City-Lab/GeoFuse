@@ -10,6 +10,7 @@ import rasterio
 import streamlit as st
 from helpers import (
     RESTART_SESSION_KEY,
+    discover_years,
     file_size_mtime_fingerprint,
     load_vector_paths,
     load_vector_upload_sessions,
@@ -27,8 +28,8 @@ from map_preview import (
 from preset_row import finish as finish_presets
 from preset_row import refresh_if_stale, render_preset_row
 from raster_overlay import add_mercator_image_overlay_from_file
-from shapely.geometry import box as shapely_box
 from rasterio.warp import transform as warp_transform
+from shapely.geometry import box as shapely_box
 from streamlit_folium import st_folium
 
 from geofuse.crs_utils import (
@@ -144,18 +145,16 @@ _METHOD_DEFAULTS = {
 
 def _seed_settings() -> None:
     for key, value in _SETTING_DEFAULTS.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
-
-
-def _method_defaults() -> dict:
-    return st.session_state.setdefault("ndvi_method_defaults", dict(_METHOD_DEFAULTS))
+        st.session_state.setdefault(key, value)
 
 
 def _seed(key: str, value) -> None:
     """Give a widget its starting value through session state."""
-    if key not in st.session_state:
-        st.session_state[key] = value
+    st.session_state.setdefault(key, value)
+
+
+def _method_defaults() -> dict:
+    return st.session_state.setdefault("ndvi_method_defaults", dict(_METHOD_DEFAULTS))
 
 
 def _mode_chains(fname, cfg: dict, cfg_key: str, widget: str) -> list:
@@ -953,17 +952,6 @@ def _render_ndvi_settings_map() -> None:
     finish_presets("ndvi")
 
 
-def _ndvi_discover_years(gdf, col: str) -> list[str]:
-    """Unique years in ``col`` as sorted string labels (fusion-style preview)."""
-    try:
-        from geofuse.longitudinal import parse_date_column
-
-        years = parse_date_column(gdf[col]).dt.year.dropna().astype(int).unique()
-        return [str(y) for y in sorted(years)]
-    except Exception:
-        return []
-
-
 @st.fragment
 def _render_ndvi_date_config() -> None:
     """Per-dataset date configuration. In a fragment so add/remove-date buttons
@@ -1160,7 +1148,7 @@ def _render_ndvi_date_config() -> None:
                                 "(chosen from the whole layer) keeps every year aligned."
                             ),
                         )
-                        years = _ndvi_discover_years(d["raw"], selected_col)
+                        years = discover_years(d["raw"], selected_col)
                         if years:
                             st.caption(
                                 "Years found: " + ", ".join(f"`{y}`" for y in years)
