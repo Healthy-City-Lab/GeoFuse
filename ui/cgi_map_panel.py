@@ -31,6 +31,15 @@ _SCALING_LABELS = {
 }
 _FT_FORMULA = [("Formula definition", "*.toml *.json"), ("All files", "*.*")]
 _FT_GVI = [("GVI samples", "*.gpkg *.geojson *.json"), ("All files", "*.*")]
+_DOWNLOAD_LABELS = {"package": "Package (Scraper)", "api": "API (Street View)"}
+#: Download settings -> the panel's widget keys.
+_DOWNLOAD_KEYS = {
+    "gvi_download_mode": "fusion_cgi_gvi_download_mode",
+    "gvi_grid_m": "fusion_cgi_gvi_grid",
+    "gvi_max_year_difference": "fusion_cgi_gvi_year_diff",
+    "ndvi_resolution_m": "fusion_cgi_ndvi_resolution",
+    "ndvi_cloud_max": "fusion_cgi_ndvi_cloud",
+}
 
 
 def _years(text: str) -> list[int]:
@@ -44,7 +53,7 @@ def _one_or_many(paths: list[str]):
 def _submit(results_view: dict, output_dir: str, outcome: str | None) -> None:
     from services import get_job_executor, get_job_store
 
-    from geofuse import runfile
+    from geofuse import credentials, runfile
     from geofuse.jobs import plans
     from geofuse.settings import SettingError
 
@@ -62,6 +71,10 @@ def _submit(results_view: dict, output_dir: str, outcome: str | None) -> None:
         "scaling": s["fusion_cgi_scaling"],
         "download": bool(s.get("fusion_cgi_download")),
     }
+    if step["download"]:
+        step.update({k: s[key] for k, key in _DOWNLOAD_KEYS.items()})
+        first, last = s["fusion_cgi_ndvi_season"]
+        step["ndvi_season_start_month"], step["ndvi_season_end_month"] = first, last
     if s["fusion_cgi_formula_source"] == _SOURCES[0]:
         step["study"] = os.path.abspath(results_view["artifacts_dir"])
         if outcome:
@@ -89,7 +102,10 @@ def _submit(results_view: dict, output_dir: str, outcome: str | None) -> None:
     try:
         run = runfile.from_document(doc, base_dir=os.path.abspath(output_dir))
         (spec,) = plans.expand(run)
-        sub = plans.build(spec)
+        key = None
+        if plans.needs_streetview_key(spec):
+            key = s.get("fusion_cgi_api_key") or credentials.lookup("streetview-key")
+        sub = plans.build(spec, api_key=key)
     except (runfile.RunFileError, plans.PlanError, SettingError) as exc:
         st.error(str(exc))
         return
@@ -147,6 +163,79 @@ def _render_maps(results_view: dict, output_dir: str) -> None:
     st_folium(
         m, width="100%", height=420, key="fusion_cgi_map_view", returned_objects=[]
     )
+
+
+def _render_download_settings() -> None:
+    """How a missing year's GVI and NDVI are downloaded."""
+    s = st.session_state
+    for setting, key in _DOWNLOAD_KEYS.items():
+        s.setdefault(key, _CGI_SETTINGS[setting].default)
+    s.setdefault(
+        "fusion_cgi_ndvi_season",
+        (
+            _CGI_SETTINGS["ndvi_season_start_month"].default,
+            _CGI_SETTINGS["ndvi_season_end_month"].default,
+        ),
+    )
+
+    def bounds(setting: str) -> dict:
+        spec = _CGI_SETTINGS[setting]
+        return {"min_value": int(spec.lo), "max_value": int(spec.hi)}
+
+    gvi, ndvi = st.columns(2)
+    with gvi:
+        st.markdown("**GVI download**")
+        st.radio(
+            "Download Mode",
+            list(_DOWNLOAD_LABELS),
+            format_func=_DOWNLOAD_LABELS.get,
+            horizontal=True,
+            key="fusion_cgi_gvi_download_mode",
+            help="Google Street View scraper (no key) or the official API.",
+        )
+        if s["fusion_cgi_gvi_download_mode"] == "api":
+            st.text_input(
+                "Street View API Key",
+                type="password",
+                autocomplete="off",
+                help="A Google Maps Platform key with the Map Tiles API enabled. "
+                "When empty, the key stored with `geofuse credentials set "
+                "streetview-key` is used.",
+                key="fusion_cgi_api_key",
+            )
+        st.slider(
+            "Grid Resolution (m)",
+            step=5,
+            key="fusion_cgi_gvi_grid",
+            help="Spacing of the street-view sampling points (metres).",
+            **bounds("gvi_grid_m"),
+        )
+        st.number_input(
+            "Max acceptable difference (years)",
+            key="fusion_cgi_gvi_year_diff",
+            help="Captures this many years from the map's year are accepted.",
+            **bounds("gvi_max_year_difference"),
+        )
+    with ndvi:
+        st.markdown("**NDVI download**")
+        st.number_input(
+            "Resolution (m)",
+            key="fusion_cgi_ndvi_resolution",
+            help="Pixel size of the downloaded NDVI (metres).",
+            **bounds("ndvi_resolution_m"),
+        )
+        st.slider(
+            "Maximum Cloud Coverage (%)",
+            key="fusion_cgi_ndvi_cloud",
+            **bounds("ndvi_cloud_max"),
+        )
+        st.slider(
+            "Season Months",
+            min_value=1,
+            max_value=12,
+            key="fusion_cgi_ndvi_season",
+            help="First and last month of each year's NDVI composite.",
+        )
 
 
 def render(results_view: dict, output_dir: str, outcome: str | None) -> None:
@@ -218,8 +307,10 @@ def render(results_view: dict, output_dir: str, outcome: str | None) -> None:
             "Download Missing NDVI and GVI",
             key="fusion_cgi_download",
             help="A year without a file gets one downloaded for the area grown "
-            "by the formula's radius (Earth Engine and the Street View scraper).",
+            "by the formula's radius (Earth Engine and Street View).",
         )
+        if st.session_state.get("fusion_cgi_download"):
+            _render_download_settings()
         if st.button("Generate CGI Map", key="fusion_generate_cgi_map", type="primary"):
             _submit(results_view, output_dir, outcome)
         _render_maps(results_view, output_dir)
