@@ -197,7 +197,10 @@ headline values are empty when the held-out rows could not be scored.
 
 **`converged`** in each study's `discovery` block of `results_summary.json` is
 false when the posterior's largest R-hat exceeds 1.05; its weights, radii and
-intervals are then not reliable, and the job log says so.
+intervals are then not reliable, and the job log says so. **`sampler`** next
+to it holds `leapfrog_mean` and `leapfrog_max` (gradient evaluations per
+draw), `depth_cap_share` (draws that stopped at the tree-depth cap of 1023
+steps) and `step_size`; the log prints them after each fit.
 
 **`spatial_split`** in `results_summary.json` records the spatial blocks the
 held-out split used: `block_size_m`, the `rule` that set it (`given`,

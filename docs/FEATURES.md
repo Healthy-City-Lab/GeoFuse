@@ -391,7 +391,10 @@ Nothing below is pre-specified.
   splits and bootstraps: an intercept per entity cannot be estimated from one
   row each.
 - **Convergence is checked.** A posterior whose largest R-hat exceeds 1.05 is
-  logged as a warning and marked `converged = false` in the results.
+  logged as a warning and marked `converged = false` in the results. Each fit
+  also records how hard the sampler worked (`sampler`: leapfrog steps per draw,
+  the share of draws at the tree-depth cap, the adapted step size), so a slow
+  fit shows whether its draws are long or its gradients are.
 - **Recovery is measured on your own data.** A plasmode module
   (`geofuse.validation`, or `MetricFusionEngine.plasmode_recovery`) keeps the
   real exposure tensor and covariates, plants a known index into a simulated
