@@ -720,6 +720,9 @@ CGI_MAP: dict[str, Setting] = {
     "ndvi_season_end_month": _int(9, 1, 12, "Last month of a downloaded NDVI."),
     "ndvi_resolution_m": _int(10, 10, 1000, "Pixel size of a downloaded NDVI (m)."),
     "ndvi_cloud_max": _int(10, 0, 100, "Cloud cover limit of a downloaded NDVI (%)."),
+    "gvi_download_mode": _choice(
+        "package", ("package", "api"), "Scraper, or the Street View API (needs a key)."
+    ),
     "gvi_grid_m": _int(50, 20, 500, "Sampling spacing of a downloaded GVI (m)."),
     "gvi_max_year_difference": _int(
         2, 0, 20, "Street-view captures accepted this many years from the map's."

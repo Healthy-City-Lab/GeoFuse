@@ -4,7 +4,8 @@ A year without an NDVI or a GVI file gets one downloaded first when the job
 allows it, by the NDVI and GVI runners themselves, each holding its own
 resource slot (:mod:`geofuse.jobs.locks`) while it runs. The downloads cover
 the area grown by the formula's radius, so every cell's disc lies inside the
-data, and land in ``<output>/cgi_map/<name>_inputs/``.
+data, and land in ``<output>/cgi_map/<name>_inputs/``. The GVI comes from
+the scraper, or from the Street View API with ``gvi_download_mode = "api"``.
 """
 
 from __future__ import annotations
@@ -59,7 +60,17 @@ def _download_ndvi(ctx, *, name, area, year, radius, settings, folder, ee_projec
 
 
 def _download_gvi(
-    ctx, *, name, area, year, radius, settings, folder, model_path, pano_cache_db_path
+    ctx,
+    *,
+    name,
+    area,
+    year,
+    radius,
+    settings,
+    folder,
+    model_path,
+    api_key,
+    pano_cache_db_path,
 ):
     from geofuse import settings as _settings
     from geofuse.jobs import runners
@@ -99,7 +110,7 @@ def _download_gvi(
             ctx,
             fname=f"{name}.gpkg",
             dataset_data=dataset,
-            init_args={"model_path": model_path, "api_key": None},
+            init_args={"model_path": model_path, "api_key": api_key},
             run_args=run_args,
             output_dir=folder,
             save_geotiff=False,
@@ -124,6 +135,7 @@ def run_cgi_map(
     gvi: dict[str, str | None],
     settings: dict,
     model_path: str | None = None,
+    api_key: str | None = None,
     pano_cache_db_path: str | None = None,
     ee_project: str | None = None,
 ) -> dict:
@@ -172,6 +184,7 @@ def run_cgi_map(
                 settings=settings,
                 folder=inputs,
                 model_path=model_path,
+                api_key=api_key,
                 pano_cache_db_path=pano_cache_db_path,
             )
             if gvi_path is None:

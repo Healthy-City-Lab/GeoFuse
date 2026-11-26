@@ -321,13 +321,11 @@ def show_plan(run, specs, *, as_json: bool = False) -> int:
 
 
 def _need_streetview_key(specs: list) -> None:
-    """Refuse GVI steps that download through the API when no key is stored."""
-    from geofuse.jobs.plans import NO_STREETVIEW_KEY
+    """Refuse steps that download street views through the API when no key is
+    stored."""
+    from geofuse.jobs.plans import NO_STREETVIEW_KEY, needs_streetview_key
 
-    gvi = ("gvi", "gvi_column", "gvi_merge")
-    if not any(
-        s.kind in gvi and s.settings.get("download_mode") == "api" for s in specs
-    ):
+    if not any(needs_streetview_key(s) for s in specs):
         return
     from geofuse import credentials
 

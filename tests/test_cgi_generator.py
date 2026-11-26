@@ -8,7 +8,8 @@ Pinned here:
 - a hand-written formula is checked for its weights and radii;
 - the sidecar reports the coverage of every channel;
 - a ``[[cgi_map]]`` step maps each year from its own files, and downloads
-  the files a year lacks when it may.
+  the files a year lacks when it may, through the Street View API with a key
+  and at the step's GVI grid spacing.
 """
 
 import json
@@ -114,7 +115,7 @@ class StudyMapTests(unittest.TestCase):
 
     # ── A [[cgi_map]] step from its run file to its maps ────────
 
-    def _job(self, extra: str = ""):
+    def _job(self, extra: str = "", api_key: str | None = None):
         from test_fusion_run import _Context
 
         from geofuse import runfile
@@ -135,7 +136,7 @@ class StudyMapTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write(doc)
         (spec,) = plans.expand(runfile.load(path, ()))
-        sub = plans.build(spec)
+        sub = plans.build(spec, api_key=api_key)
         ctx = _Context()
         return spec, run_cgi_map(ctx, **sub.kwargs)
 
@@ -169,22 +170,33 @@ class StudyMapTests(unittest.TestCase):
         def fake_gvi(ctx, **kw):
             year = kw["run_args"]["target_year"]
             calls.append(("gvi", year, kw["run_args"]["buffer"]))
+            run = kw["run_args"]["step"], kw["init_args"]["api_key"]
+            calls.append(("gvi run", *run))
             out = os.path.join(kw["output_dir"], f"area_{year}_gvi.gpkg")
             os.makedirs(kw["output_dir"], exist_ok=True)
             shutil.copy(os.path.join(self.folder, "gvi.gpkg"), out)
             return {"output_paths": [out]}
 
+        from geofuse.jobs.plans import PlanError
+
+        step = (
+            "download = true\n"
+            'gvi_download_mode = "api"\n'
+            "gvi_grid_m = 100\n"
+            f"ndvi = {{2015 = {os.path.join(self.folder, 'ndvi_2015.tif')!r}}}\n"
+        )
+        with self.assertRaises(PlanError):
+            self._job(step)
         with mock.patch("geofuse.jobs.runners.run_ndvi", fake_ndvi), mock.patch(
             "geofuse.jobs.runners.run_gvi", fake_gvi
         ):
-            _spec, out = self._job(
-                "download = true\n"
-                f"ndvi = {{2015 = {os.path.join(self.folder, 'ndvi_2015.tif')!r}}}\n"
-            )
+            _spec, out = self._job(step, api_key="key")
         gvi_r, ndvi_r = self.formula.radii()
         self.assertIn(("ndvi", "2018-06-01", "2018-09-30", max(ndvi_r) + 20), calls)
-        self.assertIn(("gvi", 2015, max(gvi_r) + 50), calls)
-        self.assertIn(("gvi", 2018, max(gvi_r) + 50), calls)
+        self.assertIn(("gvi", 2015, max(gvi_r) + 100), calls)
+        self.assertIn(("gvi", 2018, max(gvi_r) + 100), calls)
+        runs = {c for c in calls if c[0] == "gvi run"}
+        self.assertEqual(runs, {("gvi run", 100, "key")})
         self.assertEqual(len(out["output_paths"]), 7)
 
 

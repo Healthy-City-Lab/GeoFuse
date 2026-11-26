@@ -47,6 +47,18 @@ NO_STREETVIEW_KEY = (
 )
 
 
+def needs_streetview_key(spec: "JobSpec") -> bool:
+    """Whether ``spec`` downloads street views through the API: a GVI job in
+    ``api`` mode, or a CGI map job in ``api`` mode with a GVI to download."""
+    if spec.kind in ("gvi", "gvi_column", "gvi_merge"):
+        return spec.settings["download_mode"] == "api"
+    return (
+        spec.kind == "cgi_map"
+        and spec.settings["gvi_download_mode"] == "api"
+        and None in spec.options["gvi"].values()
+    )
+
+
 class PlanError(ValueError):
     """A run file whose jobs cannot be laid out, with the reason."""
 
@@ -1319,7 +1331,12 @@ def _build_fusion(spec: JobSpec) -> Submission:
 
 
 def _build_cgi_map(
-    spec: JobSpec, *, model_path: str, pano_cache_db_path: str, ee_project: str | None
+    spec: JobSpec,
+    *,
+    model_path: str,
+    api_key: str | None,
+    pano_cache_db_path: str,
+    ee_project: str | None,
 ) -> Submission:
     o, s = spec.options, spec.settings
     kwargs = {
@@ -1331,6 +1348,7 @@ def _build_cgi_map(
         "gvi": o["gvi"],
         "settings": dict(s),
         "model_path": model_path,
+        "api_key": api_key,
         "pano_cache_db_path": pano_cache_db_path,
         "ee_project": ee_project,
     }
@@ -1338,6 +1356,7 @@ def _build_cgi_map(
         "area_path": o["area"],
         "formula_source": o["formula"]["source"],
         "formula": o["formula"]["name"],
+        "has_api_key": api_key is not None,
         "maps": o["maps"],
         "ndvi": o["ndvi"],
         "gvi": o["gvi"],
@@ -1368,12 +1387,12 @@ def build(
     """
     if spec.kind in ("ndvi", "ndvi_column"):
         return _build_ndvi(spec, ee_project, loaded)
+    key = api_key if needs_streetview_key(spec) else None
+    if needs_streetview_key(spec) and not key:
+        raise PlanError(NO_STREETVIEW_KEY)
     if spec.kind in ("gvi", "gvi_column", "gvi_merge"):
         from geofuse.persistence.caches import pano_db
 
-        key = api_key if spec.settings["download_mode"] == "api" else None
-        if spec.settings["download_mode"] == "api" and not key:
-            raise PlanError(NO_STREETVIEW_KEY)
         builder = _build_gvi_merge if spec.kind == "gvi_merge" else _build_gvi
         kwargs = {"loaded": loaded} if spec.kind != "gvi_merge" else {}
         return builder(
@@ -1391,6 +1410,7 @@ def build(
         return _build_cgi_map(
             spec,
             model_path=model_path or DEFAULT_MODEL_PATH,
+            api_key=key,
             pano_cache_db_path=pano_cache_db_path or pano_db(),
             ee_project=ee_project,
         )
