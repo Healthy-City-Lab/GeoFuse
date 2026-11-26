@@ -89,6 +89,17 @@ def _finite_or_none(value) -> float | None:
     return fv if np.isfinite(fv) else None
 
 
+def _global_pids(gdf) -> np.ndarray:
+    """Global pixel ids of ``gdf``: its ``_global_pid`` column, else its index."""
+    if "_global_pid" in gdf.columns:
+        return np.asarray(gdf["_global_pid"].to_numpy(), dtype=np.int64)
+    return np.asarray(gdf.index, dtype=np.int64)
+
+
+def _no_release() -> None:
+    """Release hook of a cross-sectional build, whose sources stay open."""
+
+
 def _log_parallel_efficiency(
     log,
     phase: str,
@@ -2806,14 +2817,20 @@ class MetricFusionEngine:
         cancel_callback: Callable[[], bool] | None = None,
         max_workers: int | None = None,
     ) -> bool:
-        """Build (or reuse/resume) the on-disk per-(entity, radius) stat cache.
+        """Build (or reuse/resume) the on-disk per-(pixel, radius) stat cache.
 
-        For every sample entity and every buffer radius in the ladder, stores
-        (mean, p10..p90) per channel in a per-job SQLite database
-        (``geofuse/preaggregation.py``). Handles both vector (point) and raster
-        metrics. The cache is fingerprinted on the sample geometry, metric
-        sources, radius ladders, and stat set, so an identical re-run reuses it;
-        an interrupted build resumes from its per-entity watermark.
+        For every pixel and every buffer radius in the ladder, stores (mean,
+        p10..p90) per channel (``geofuse/preaggregation.py``), for vector
+        (point) and raster metrics alike. The cache is made of *units*, one
+        per set of greenery files, each fingerprinted on its sources, the
+        radius ladders and the stat set, so an identical re-run reuses it.
+
+        A cross-sectional run has one unit, bound to the single implicit
+        wave. A longitudinal run registers one metric file per channel per
+        temporal key (measurement year, or wave label); keys resolving to the
+        same files share a unit, so a static channel is computed once, and
+        each unit covers the pixels its keys' rows reference. Units are built
+        one at a time, releasing each one's files before the next.
 
         Returns ``True`` on completion, ``False`` if cancelled.
         """
@@ -2825,21 +2842,25 @@ class MetricFusionEngine:
                 progress_callback(1, 1)
             return True
         if self.is_longitudinal:
-            return self._precompute_aggregations_longitudinal(
-                progress_callback=progress_callback,
-                cancel_callback=cancel_callback,
-                max_workers=max_workers,
-            )
-
-        for label, data in (
-            ("veg", self.veg_data),
-            ("terrain", self.terrain_data),
-            ("ndvi", self.ndvi_data),
-        ):
-            if data is None:
+            provider = self._metric_sources
+            if provider is None or not all(
+                provider.has_channel(ch) for ch in longitudinal.GREENERY_CHANNELS
+            ):
                 raise ValueError(
-                    f"Pre-aggregation requires '{label}' metric data; got None."
+                    "Longitudinal pre-aggregation requires per-wave metric sources "
+                    "for every channel; call set_longitudinal_metric_sources() "
+                    "first."
                 )
+        else:
+            for label, data in (
+                ("veg", self.veg_data),
+                ("terrain", self.terrain_data),
+                ("ndvi", self.ndvi_data),
+            ):
+                if data is None:
+                    raise ValueError(
+                        f"Pre-aggregation requires '{label}' metric data; got None."
+                    )
         if self.target_gdf is None or len(self.target_gdf) == 0:
             raise ValueError(
                 "Pre-aggregation requires sample points; call prepare_fusion_data() "
@@ -2847,9 +2868,8 @@ class MetricFusionEngine:
             )
 
         gvi_radii, ndvi_radii = self._preaggr_radii()
-        # Cross-sectional shares the greenery store and compute path with the
-        # longitudinal build; it is simply a single implicit wave. Only the
-        # scoring/objective differs by analysis type, not the data prep or cache.
+        # Unique-pixel source for point/line/polygon targets; entity rows
+        # otherwise. Greenery is stored per pixel, keyed by a stable global id.
         preaggr_gdf = (
             self._preaggr_entity_gdf
             if self._preaggr_entity_gdf is not None
@@ -2857,6 +2877,8 @@ class MetricFusionEngine:
         )
         n_points = len(preaggr_gdf)
 
+        # Reuse the grid's metric CRS (the pixels are already in it) so the
+        # cache key is stable between the coverage probe and this build.
         utm_crs = _helpers.grid_metric_crs(preaggr_gdf, _log)
         crs_key = str(utm_crs.to_epsg() or utm_crs.to_wkt())
         cache = preaggregation.GreeneryCache(
@@ -2865,13 +2887,9 @@ class MetricFusionEngine:
             crs_key=crs_key,
             stats=preaggregation.STAT_COLUMNS,
         )
-        cfg_key = cache.unit_key(
-            self._metric_fingerprint(self.veg_data, "veg"),
-            self._metric_fingerprint(self.terrain_data, "terrain"),
-            self._metric_fingerprint(self.ndvi_data, "ndvi"),
-        )
-        cache.bind_wave(preaggregation.DEFAULT_WAVE_INDEX, cfg_key)
 
+        # Entity geometry in the metric CRS; ``pid_to_pos`` maps a global pixel
+        # id to its row so a unit's missing ids resolve to coordinates.
         entities_utm = preaggr_gdf.to_crs(utm_crs)
         all_points = bool((entities_utm.geometry.geom_type == "Point").all())
         entity_geoms_utm = list(entities_utm.geometry)
@@ -2884,59 +2902,128 @@ class MetricFusionEngine:
             ).astype(np.float64)
         else:
             point_xy_utm = np.empty((0, 2), dtype=np.float64)
-        if "_global_pid" in preaggr_gdf.columns:
-            global_pids = np.asarray(
-                preaggr_gdf["_global_pid"].to_numpy(), dtype=np.int64
-            )
-        else:
-            global_pids = np.asarray(preaggr_gdf.index, dtype=np.int64)
+        global_pids = _global_pids(preaggr_gdf)
         pid_to_pos = {int(p): i for i, p in enumerate(global_pids)}
 
-        eff_gvi, eff_ndvi, missing, absent_ch = cache.open_unit(
-            cfg_key,
-            gvi_radii=gvi_radii,
-            ndvi_radii=ndvi_radii,
-            required_ids=global_pids,
-            channels=self._cache_channels(),
-        )
-        if absent_ch:
-            # A channel the stored unit never held has to be built for every id
-            # it already covers, so the whole unit is recomputed once.
-            _log(
-                "INFO", f"Cache extension: computing {list(absent_ch)} for all pixels."
+        # ── Units: one per set of greenery files ─────────────────────
+        units: dict[str, dict] = {}
+        if self.is_longitudinal:
+            spec = self.longitudinal_spec
+            assert spec is not None
+            release = provider.release
+            wave_index_of = {w: i for i, w in enumerate(spec.wave_labels)}
+            # Global pixel ids referenced by each wave (via the exposure rows
+            # for a gridded target; the entity's own id otherwise).
+            tg_waves = self.target_gdf["wave"].astype(str).to_numpy()
+            tg_pids = _global_pids(self.target_gdf)
+            wave_to_pids = {
+                w: np.unique(tg_pids[tg_waves == w]) for w in np.unique(tg_waves)
+            }
+            for w in spec.wave_labels:
+                cfg = cache.unit_key(
+                    provider.identity("veg", w),
+                    provider.identity("terrain", w),
+                    provider.identity("ndvi", w),
+                )
+                cache.bind_wave(wave_index_of[w], cfg)
+                u = units.setdefault(cfg, {"waves": [], "rep": w})
+                u["waves"].append(w)
+            for u in units.values():
+                parts = [wave_to_pids[w] for w in u["waves"] if w in wave_to_pids]
+                u["required"] = (
+                    np.unique(np.concatenate(parts)) if parts else np.empty(0, np.int64)
+                )
+                rep = u["rep"]
+                u["sources"] = lambda rep=rep: (
+                    provider.get("veg", rep),
+                    provider.get("terrain", rep),
+                    provider.get("ndvi", rep),
+                    provider.path("veg", rep) is not None
+                    and provider.path("veg", rep) == provider.path("terrain", rep),
+                )
+        else:
+            release = _no_release
+            cfg = cache.unit_key(
+                self._metric_fingerprint(self.veg_data, "veg"),
+                self._metric_fingerprint(self.terrain_data, "terrain"),
+                self._metric_fingerprint(self.ndvi_data, "ndvi"),
             )
-            missing = global_pids
+            cache.bind_wave(preaggregation.DEFAULT_WAVE_INDEX, cfg)
+            units[cfg] = {
+                "waves": [],
+                "required": global_pids,
+                "sources": lambda: (
+                    self.veg_data,
+                    self.terrain_data,
+                    self.ndvi_data,
+                    True,
+                ),
+            }
+
+        # ── Open every unit: reused rows load, missing pixels counted ──
+        for cfg, u in units.items():
+            eff_gvi, eff_ndvi, missing, absent_ch = cache.open_unit(
+                cfg,
+                gvi_radii=gvi_radii,
+                ndvi_radii=ndvi_radii,
+                required_ids=u["required"],
+                channels=self._cache_channels(),
+            )
+            if absent_ch:
+                # A channel the stored unit never held has to be built for
+                # every id it covers, so the whole unit is recomputed once.
+                _log("INFO", f"Cache extension: computing {list(absent_ch)}.")
+                missing = u["required"]
+            u["eff_gvi"], u["eff_ndvi"], u["missing"] = eff_gvi, eff_ndvi, missing
+        total_missing = int(sum(len(u["missing"]) for u in units.values()))
+        n_reused = sum(1 for u in units.values() if len(u["missing"]) == 0)
         _log(
             "INFO",
-            f"Pre-aggregation: {n_points:,} pixels · GVI radii {gvi_radii} m · "
-            f"NDVI radii {ndvi_radii} m · stats {preaggregation.STAT_COLUMNS}. "
-            f"Cache: {cache.dir} · {len(missing):,} to compute"
-            + (" (fully reused)" if len(missing) == 0 else "")
+            f"Pre-aggregation: {n_points:,} pixels · {len(units)} greenery "
+            f"unit(s) · GVI radii {gvi_radii} m · NDVI radii {ndvi_radii} m · "
+            f"stats {preaggregation.STAT_COLUMNS}. Cache: {cache.dir} · "
+            f"{total_missing:,} to compute"
+            + (" (fully reused)" if total_missing == 0 else "")
             + ".",
         )
         if progress_callback is not None:
-            progress_callback(0, max(len(missing), 1))
+            progress_callback(0, max(total_missing, 1))
 
-        if len(missing):
+        # ── Compute each unit's missing pixels ───────────────────────
+        stage_secs = {"vector_agg": 0.0, "raster_agg": 0.0}
+        build_t0 = time.perf_counter()
+        processed = 0
+        cancelled = False
+        for cfg, u in units.items():
+            release()
+            missing = u["missing"]
+            if len(missing) == 0:
+                continue
             if cancel_callback is not None and cancel_callback():
-                self._preaggregation_done = False
-                return False
+                cancelled = True
+                break
+            veg_src, terrain_src, ndvi_src, shared_gvi = u["sources"]()
+            if u["waves"]:
+                _log(
+                    "INFO",
+                    f"  unit {cfg[:8]} ({'/'.join(u['waves'])}): {len(missing):,} "
+                    f"pixel(s) to compute"
+                    + (" · veg+terrain share one read" if shared_gvi else "")
+                    + ".",
+                )
             pos = np.fromiter(
                 (pid_to_pos[int(p)] for p in missing),
                 dtype=np.int64,
                 count=len(missing),
             )
-            stage_secs = {"vector_agg": 0.0, "raster_agg": 0.0}
-            build_t0 = time.perf_counter()
-            total = max(len(missing), 1)
             result = self._aggregate_pixel_channels(
                 pos,
-                veg_src=self.veg_data,
-                terrain_src=self.terrain_data,
-                ndvi_src=self.ndvi_data,
-                shared_gvi=True,
-                gvi_radii=eff_gvi,
-                ndvi_radii=eff_ndvi,
+                veg_src=veg_src,
+                terrain_src=terrain_src,
+                ndvi_src=ndvi_src,
+                shared_gvi=shared_gvi,
+                gvi_radii=u["eff_gvi"],
+                ndvi_radii=u["eff_ndvi"],
                 utm_crs=utm_crs,
                 all_points=all_points,
                 point_xy_utm=point_xy_utm,
@@ -2947,24 +3034,42 @@ class MetricFusionEngine:
                 progress_callback=(
                     None
                     if progress_callback is None
-                    else lambda done: progress_callback(done, total)
+                    else lambda done, _base=processed: progress_callback(
+                        min(_base + done, total_missing), max(total_missing, 1)
+                    )
                 ),
             )
             if result is None:
-                _log("WARN", "Pre-aggregation cancelled (resumable).")
-                self._preaggregation_done = False
-                return False
-            cache.commit_unit(cfg_key, missing, self._blocks(result))
+                cancelled = True
+                break
+            cache.commit_unit(cfg, missing, self._blocks(result))
+            processed += len(missing)
             if progress_callback is not None:
-                progress_callback(len(missing), total)
-            build_secs = time.perf_counter() - build_t0
-            _log(
-                "OK",
-                f"Pre-aggregation: built {len(missing):,} pixel(s) in "
-                f"{build_secs:.0f}s — vector "
-                f"{stage_secs['vector_agg']:.0f}s, raster "
-                f"{stage_secs['raster_agg']:.0f}s.",
-            )
+                progress_callback(min(processed, total_missing), max(total_missing, 1))
+            del result
+            release()
+            gc.collect()
+
+        release()
+        if cancelled:
+            _log("WARN", "Pre-aggregation cancelled (resumable).")
+            self._preaggregation_done = False
+            return False
+
+        self._preaggr_cache = cache
+        self._preaggr_mem = None
+        self._preaggregation_done = True
+        self._build_pid_translation()
+        build_secs = time.perf_counter() - build_t0
+        _log(
+            "OK",
+            f"Pre-aggregation complete: {len(units)} greenery unit(s) "
+            f"({n_reused} reused, {len(units) - n_reused} built) in "
+            f"{build_secs:.0f}s — vector {stage_secs['vector_agg']:.0f}s, "
+            f"raster {stage_secs['raster_agg']:.0f}s. "
+            f"Resident {cache.n_bytes / 2**30:.2f} GB.",
+        )
+        if total_missing:
             _log_parallel_efficiency(
                 _log,
                 "pre-aggregation",
@@ -2972,16 +3077,6 @@ class MetricFusionEngine:
                 busy_s=stage_secs["vector_agg"] + stage_secs["raster_agg"],
                 workers=int(stage_secs.get("workers", 1)),
             )
-
-        self._preaggr_cache = cache
-        self._preaggr_mem = None
-        self._preaggregation_done = True
-        self._build_pid_translation()
-        _log(
-            "OK",
-            f"Pre-aggregation complete for {n_points:,} pixels "
-            f"(resident {cache.n_bytes / 2**30:.2f} GB).",
-        )
         return True
 
     def _prep_channel_source(
@@ -3400,247 +3495,6 @@ class MetricFusionEngine:
             [wave_index_of[str(w)] for w in frame["wave"]], dtype=np.int64
         )
 
-    def _precompute_aggregations_longitudinal(
-        self,
-        progress_callback: Callable[[int, int], None] | None = None,
-        cancel_callback: Callable[[], bool] | None = None,
-        max_workers: int | None = None,
-    ) -> bool:
-        """Wave-aware variant of :meth:`precompute_aggregations`.
-
-        The runner registers one metric file per channel per temporal key
-        (measurement year, or wave label when waves are not date-derived).
-        This method:
-
-        - Groups temporal keys by which file they resolve to, so keys sharing
-          a file share a single compute pass (a static channel that reuses one
-          file across every key is computed once).
-        - Registers key aliases on the cache so every aliased key's lookup
-          resolves to the same representative-key storage. Stored rows stay
-          keyed by ``(entity, temporal key)``; aliasing only decides which
-          key's computation is reused, never which key's values are returned.
-        - For each ``(channel, representative key)`` group, computes stats for
-          the entities whose long-format rows fall in any key of that group,
-          writes them to the cache, then releases that group's file before
-          opening the next.
-        """
-        spec = self.longitudinal_spec
-        assert spec is not None
-        if self.target_gdf is None or len(self.target_gdf) == 0:
-            raise ValueError(
-                "Pre-aggregation requires sample points; call prepare_fusion_data() "
-                "first."
-            )
-        provider = self._metric_sources
-        if provider is None or not all(
-            provider.has_channel(ch) for ch in longitudinal.GREENERY_CHANNELS
-        ):
-            raise ValueError(
-                "Longitudinal pre-aggregation requires per-wave metric sources "
-                "for every channel; call set_longitudinal_metric_sources() (or "
-                "set_longitudinal_metric_sources()) first."
-            )
-
-        gvi_radii, ndvi_radii = self._preaggr_radii()
-        # Unique-pixel source for point/line/polygon targets; entity rows
-        # otherwise. Greenery is stored per pixel, keyed by a stable global id.
-        preaggr_gdf = (
-            self._preaggr_entity_gdf
-            if self._preaggr_entity_gdf is not None
-            else self.target_gdf
-        )
-        n_points = len(preaggr_gdf)
-
-        # Reuse the grid's metric CRS (the pixels are already in it) so the
-        # cache key is stable between the coverage probe and this build.
-        utm_crs = _helpers.grid_metric_crs(preaggr_gdf, _log)
-        crs_key = str(utm_crs.to_epsg() or utm_crs.to_wkt())
-        cache = preaggregation.GreeneryCache(
-            self.cache_dir,
-            spacing_m=float(self.cgi_grid_spacing_m or 0.0),
-            crs_key=crs_key,
-            stats=preaggregation.STAT_COLUMNS,
-        )
-
-        # Entity geometry in the metric CRS; ``pid_to_pos`` maps a global pixel
-        # id to its row so a unit's missing ids resolve to coordinates.
-        entities_utm = preaggr_gdf.to_crs(utm_crs)
-        all_points = bool((entities_utm.geometry.geom_type == "Point").all())
-        entity_geoms_utm: list = list(entities_utm.geometry)
-        if all_points:
-            point_xy_utm = np.column_stack(
-                [
-                    entities_utm.geometry.x.to_numpy(),
-                    entities_utm.geometry.y.to_numpy(),
-                ]
-            ).astype(np.float64)
-        else:
-            point_xy_utm = np.empty((0, 2), dtype=np.float64)
-        if "_global_pid" in preaggr_gdf.columns:
-            global_pids = np.asarray(
-                preaggr_gdf["_global_pid"].to_numpy(), dtype=np.int64
-            )
-        else:
-            global_pids = np.asarray(preaggr_gdf.index, dtype=np.int64)
-        pid_to_pos = {int(p): i for i, p in enumerate(global_pids)}
-
-        wave_index_of = {w: i for i, w in enumerate(spec.wave_labels)}
-
-        # Global pixel ids referenced by each wave (via the exposure rows for a
-        # gridded target; the entity's own id otherwise).
-        tg = self.target_gdf
-        tg_waves = tg["wave"].astype(str).to_numpy()
-        if "_global_pid" in tg.columns:
-            tg_pids = np.asarray(tg["_global_pid"].to_numpy(), dtype=np.int64)
-        else:
-            tg_pids = np.asarray(tg.index, dtype=np.int64)
-        wave_to_pids = {
-            w: np.unique(tg_pids[tg_waves == w]) for w in np.unique(tg_waves)
-        }
-
-        # Group waves by their greenery-file triple → one cache unit. Waves
-        # resolving to the same files share a unit automatically (static-channel
-        # dedup). Bind each wave to its unit for lookups.
-        units: dict[str, dict] = {}
-        for w in spec.wave_labels:
-            cfg = cache.unit_key(
-                provider.identity("veg", w),
-                provider.identity("terrain", w),
-                provider.identity("ndvi", w),
-            )
-            cache.bind_wave(wave_index_of[w], cfg)
-            u = units.setdefault(cfg, {"waves": [], "rep": w})
-            u["waves"].append(w)
-        _log(
-            "INFO",
-            f"Longitudinal pre-aggregation: {n_points:,} pixels · "
-            f"{len(spec.wave_labels)} waves → {len(units)} greenery unit(s) · "
-            f"GVI radii {gvi_radii} m · NDVI radii {ndvi_radii} m · "
-            f"stats {preaggregation.STAT_COLUMNS}. Cache: {cache.dir}",
-        )
-
-        # Open every unit: reusable files load into RAM, missing pixels counted.
-        for cfg, u in units.items():
-            parts = [wave_to_pids[w] for w in u["waves"] if w in wave_to_pids]
-            required = (
-                np.unique(np.concatenate(parts)) if parts else np.empty(0, np.int64)
-            )
-            eff_gvi, eff_ndvi, missing, absent_ch = cache.open_unit(
-                cfg,
-                gvi_radii=gvi_radii,
-                ndvi_radii=ndvi_radii,
-                required_ids=required,
-                channels=self._cache_channels(),
-            )
-            if absent_ch:
-                _log(
-                    "INFO",
-                    f"Cache extension for {cfg}: computing {list(absent_ch)}.",
-                )
-                missing = required
-            u["eff_gvi"] = eff_gvi
-            u["eff_ndvi"] = eff_ndvi
-            u["missing"] = missing
-        total_missing = int(sum(len(u["missing"]) for u in units.values()))
-        n_reused = sum(1 for u in units.values() if len(u["missing"]) == 0)
-        if progress_callback is not None:
-            progress_callback(0, max(total_missing, 1))
-
-        stage_secs = {"vector_agg": 0.0, "raster_agg": 0.0}
-        build_t0 = time.perf_counter()
-        processed = 0
-        cancelled = False
-        for cfg, u in units.items():
-            provider.release()
-            missing = u["missing"]
-            if len(missing) == 0:
-                continue  # fully served by a reusable cache file
-            if cancel_callback is not None and cancel_callback():
-                cancelled = True
-                break
-            rep = u["rep"]
-            veg_src = provider.get("veg", rep)
-            terrain_src = provider.get("terrain", rep)
-            ndvi_src = provider.get("ndvi", rep)
-            shared_gvi = provider.path("veg", rep) is not None and provider.path(
-                "veg", rep
-            ) == provider.path("terrain", rep)
-            _log(
-                "INFO",
-                f"  unit {cfg[:8]} ({'/'.join(u['waves'])}): {len(missing):,} "
-                f"pixel(s) to compute"
-                + (" · veg+terrain share one read" if shared_gvi else "")
-                + ".",
-            )
-            pos = np.fromiter(
-                (pid_to_pos[int(p)] for p in missing),
-                dtype=np.int64,
-                count=len(missing),
-            )
-            unit_base = processed
-            result = self._aggregate_pixel_channels(
-                pos,
-                veg_src=veg_src,
-                terrain_src=terrain_src,
-                ndvi_src=ndvi_src,
-                shared_gvi=shared_gvi,
-                gvi_radii=u["eff_gvi"],
-                ndvi_radii=u["eff_ndvi"],
-                utm_crs=utm_crs,
-                all_points=all_points,
-                point_xy_utm=point_xy_utm,
-                entity_geoms_utm=entity_geoms_utm,
-                max_workers=max_workers,
-                cancel_callback=cancel_callback,
-                stage_secs=stage_secs,
-                progress_callback=(
-                    None
-                    if progress_callback is None
-                    else lambda done, _base=unit_base: progress_callback(
-                        min(_base + done, total_missing), max(total_missing, 1)
-                    )
-                ),
-            )
-            if result is None:
-                cancelled = True
-                break
-            cache.commit_unit(cfg, missing, self._blocks(result))
-            veg_arr, ter_arr, ndvi_arr, gvi_arr = result
-            processed += len(missing)
-            if progress_callback is not None:
-                progress_callback(min(processed, total_missing), max(total_missing, 1))
-            del veg_arr, ter_arr, ndvi_arr, gvi_arr, result
-            provider.release()
-            gc.collect()
-
-        provider.release()
-        if cancelled:
-            _log("WARN", "Longitudinal pre-aggregation cancelled (resumable).")
-            self._preaggregation_done = False
-            return False
-
-        self._preaggr_cache = cache
-        self._preaggr_mem = None
-        self._preaggregation_done = True
-        self._build_pid_translation()
-        total_build = time.perf_counter() - build_t0
-        _log(
-            "OK",
-            f"Longitudinal pre-aggregation complete: {len(units)} greenery "
-            f"unit(s) ({n_reused} reused, {len(units) - n_reused} built) in "
-            f"{total_build:.0f}s — vector agg {stage_secs['vector_agg']:.0f}s, "
-            f"raster agg {stage_secs['raster_agg']:.0f}s. "
-            f"Resident {cache.n_bytes / 2**30:.2f} GB (float32).",
-        )
-        _log_parallel_efficiency(
-            _log,
-            "pre-aggregation",
-            wall_s=total_build,
-            busy_s=stage_secs["vector_agg"] + stage_secs["raster_agg"],
-            workers=int(stage_secs.get("workers", 1)),
-        )
-        return True
-
     def _build_pid_translation(self) -> None:
         """Cache the ``_preaggr_id`` → ``_global_pid`` map for lookups.
 
@@ -3710,8 +3564,8 @@ class MetricFusionEngine:
         plan = self._preaggr_plan(source, point_indices, wave_indices)
         if plan is None:
             return None
-        # ``None`` here means an off-grid (channel, wave, radius, column) cell —
-        # the caller falls back to the ring/buffer aggregation path.
+        # ``None`` here means an off-grid (channel, wave, radius, column) cell,
+        # which the caller reports as missing from the cache.
         return source.gather(plan, channel, int(round(radius_m)), column)
 
     def fit_bayesian_index(
