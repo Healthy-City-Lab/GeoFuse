@@ -335,7 +335,7 @@ breakdown.
 
 **`results_summary.json` records a `config_hash` and a `test_reads` count.** The
 hash identifies the configuration that produced the result (every setting in
-`run_config.json`), and its first 8 characters name the job's search caches
+`run_config.json` but the null calibration's worker count), and its first 8 characters name the job's search caches
 under `fusion_cache/`, so a rerun of the same configuration resumes from them.
 `test_reads` counts distinct
 configurations scored on the held-out slice; a large number means the headline
