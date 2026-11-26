@@ -1739,6 +1739,9 @@ _NOT_RECORDED = frozenset(
         "output_dir",
     }
 )
+#: Recorded settings that only say how a run computes, left out of its hash so
+#: changing them keeps the caches the hash names.
+_NOT_HASHED = frozenset({"outer_null_workers"})
 
 
 def run_fusion(
@@ -2122,8 +2125,9 @@ def run_fusion(
         # A short hash of the settings above, so a result can be matched against
         # the configuration that produced it; its first 8 characters name the
         # job's search caches.
+        hashed = {k: v for k, v in run_config_record.items() if k not in _NOT_HASHED}
         run_config_record["config_hash"] = hashlib.sha256(
-            json.dumps(run_config_record, sort_keys=True, default=str).encode()
+            json.dumps(hashed, sort_keys=True, default=str).encode()
         ).hexdigest()[:16]
 
         def stage(key: str, status: str, message: str = "") -> None:

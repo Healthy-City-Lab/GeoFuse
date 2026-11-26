@@ -114,7 +114,7 @@ class TestDecisionReport(unittest.TestCase):
             self.assertIsNone(r["ci_low"])
         self.assertEqual(self.decision["outer_splits"]["report"], "decision")
 
-    def test_the_record_names_the_report_only_when_not_full(self):
+    def test_the_record_names_the_report(self):
         with open(
             os.path.join(self.full["report_dir"], "run_config.json"), encoding="utf-8"
         ) as f:
@@ -124,8 +124,7 @@ class TestDecisionReport(unittest.TestCase):
             encoding="utf-8",
         ) as f:
             decision = json.load(f)
-        self.assertNotIn("outer_report", full)
-        self.assertNotIn("outer_null_runs", full)
+        self.assertEqual(full["outer_report"], "full")
         self.assertEqual(decision["outer_report"], "decision")
         self.assertNotEqual(full["config_hash"], decision["config_hash"])
 
