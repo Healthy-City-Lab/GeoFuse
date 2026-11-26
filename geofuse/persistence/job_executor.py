@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 import traceback
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from geofuse.logger import bind_job_log_buffer, unbind_job_log_buffer
@@ -282,64 +282,22 @@ class JobExecutor:
         )
 
     def submit_gvi_subprocess(
-        self,
-        record: JobRecord,
-        *,
-        fname: str,
-        dataset_data: dict,
-        init_args: dict,
-        run_args: dict,
-        output_dir: str,
-        save_geotiff: bool,
-        save_geojson: bool,
-        save_gpkg: bool,
-        pano_cache_db_path: str,
+        self, record: JobRecord, *, pano_cache_db_path: str, **run_kwargs
     ) -> Future:
-        """Run a GVI job in a fresh subprocess. See :meth:`submit_subprocess_job`.
-
-        The parent-only ``PanoCache`` is stripped before pickling; the child
-        reopens its own from ``pano_cache_db_path``."""
-        kwargs = {
-            "fname": fname,
-            "dataset_data": _without_cache(dataset_data),
-            "init_args": init_args,
-            "run_args": run_args,
-            "output_dir": output_dir,
-            "save_geotiff": save_geotiff,
-            "save_geojson": save_geojson,
-            "save_gpkg": save_gpkg,
-        }
-        return self._submit(record, "gvi", kwargs, "gvi-child", pano_cache_db_path)
+        """Run a GVI job (:func:`geofuse.jobs.runners.run_gvi`) in a fresh
+        subprocess. The parent-only ``PanoCache`` is stripped before
+        pickling; the child reopens its own from ``pano_cache_db_path``."""
+        run_kwargs["dataset_data"] = _without_cache(run_kwargs["dataset_data"])
+        return self._submit(record, "gvi", run_kwargs, "gvi-child", pano_cache_db_path)
 
     def submit_gvi_column_subprocess(
-        self,
-        record: JobRecord,
-        *,
-        fname: str,
-        dataset_data: dict,
-        date_column: str,
-        init_args: dict,
-        run_args: dict,
-        output_dir: str,
-        save_geotiff: bool,
-        save_geojson: bool,
-        save_gpkg: bool,
-        pano_cache_db_path: str,
+        self, record: JobRecord, *, pano_cache_db_path: str, **run_kwargs
     ) -> Future:
-        """Run a per-year GVI (date-column) job in a fresh subprocess."""
-        kwargs = {
-            "fname": fname,
-            "dataset_data": _without_cache(dataset_data),
-            "date_column": date_column,
-            "init_args": init_args,
-            "run_args": run_args,
-            "output_dir": output_dir,
-            "save_geotiff": save_geotiff,
-            "save_geojson": save_geojson,
-            "save_gpkg": save_gpkg,
-        }
+        """Run a per-year GVI (date-column) job
+        (:func:`geofuse.jobs.runners.run_gvi_column`) in a fresh subprocess."""
+        run_kwargs["dataset_data"] = _without_cache(run_kwargs["dataset_data"])
         return self._submit(
-            record, "gvi_column", kwargs, "gvi-col-child", pano_cache_db_path
+            record, "gvi_column", run_kwargs, "gvi-col-child", pano_cache_db_path
         )
 
     def submit_gvi_merge_subprocess(self, record: JobRecord, **run_kwargs) -> Future:
@@ -364,84 +322,18 @@ class JobExecutor:
         """
         return self._submit(record, "fusion", run_kwargs, "fusion-child")
 
-    def submit_ndvi_subprocess(
-        self,
-        record: JobRecord,
-        *,
-        fname: str,
-        dataset_data: dict,
-        start_date: str,
-        end_date: str,
-        cloud_pct: int,
-        resolution: int,
-        buffer_m: int,
-        output_name: str,
-        output_dir: str,
-        save_geotiff: bool,
-        save_geojson: bool,
-        save_gpkg: bool,
-        save_cluster_tiles: bool = False,
-        satellite: str = "auto",
-        coverage_rescue: bool = True,
-        temporal_reducers: Sequence[str] = ("median",),
-        water_mask: bool = False,
-        cloud_handling: str = "scene_filter",
-        reflectance: str = "surface",
-        substitute_2012: bool = False,
-        preset: str | None = None,
-        ee_project: str | None = None,
-        chains: Sequence[Mapping] | None = None,
-    ) -> Future:
-        """Run an NDVI (single-range) job in a fresh subprocess.
+    def submit_ndvi_subprocess(self, record: JobRecord, **run_kwargs) -> Future:
+        """Run an NDVI (single-range) job (:func:`geofuse.jobs.runners.run_ndvi`)
+        in a fresh subprocess, which isolates Earth Engine HTTP, zip decoding
+        and reprojection from the Streamlit GIL."""
+        return self._submit(record, "ndvi", _ndvi_args(run_kwargs), "ndvi-child")
 
-        Isolates Earth Engine HTTP + zip decode + rasterio reproject from the
-        Streamlit GIL. See :meth:`submit_subprocess_job` for the watcher
-        contract.
-        """
-        kwargs = {
-            "start_date": start_date,
-            "end_date": end_date,
-            "output_name": output_name,
-            **_ndvi_common(locals()),
-        }
-        return self._submit(record, "ndvi", kwargs, "ndvi-child")
-
-    def submit_ndvi_column_subprocess(
-        self,
-        record: JobRecord,
-        *,
-        fname: str,
-        dataset_data: dict,
-        date_column: str,
-        season_start_month: int,
-        season_end_month: int,
-        cloud_pct: int,
-        resolution: int,
-        buffer_m: int,
-        output_dir: str,
-        save_geotiff: bool,
-        save_geojson: bool,
-        save_gpkg: bool,
-        save_cluster_tiles: bool = False,
-        satellite: str = "auto",
-        coverage_rescue: bool = True,
-        temporal_reducers: Sequence[str] = ("median",),
-        water_mask: bool = False,
-        cloud_handling: str = "scene_filter",
-        reflectance: str = "surface",
-        substitute_2012: bool = False,
-        preset: str | None = None,
-        ee_project: str | None = None,
-        chains: Sequence[Mapping] | None = None,
-    ) -> Future:
-        """Run a per-year NDVI (date-column) job in a fresh subprocess."""
-        kwargs = {
-            "date_column": date_column,
-            "season_start_month": season_start_month,
-            "season_end_month": season_end_month,
-            **_ndvi_common(locals()),
-        }
-        return self._submit(record, "ndvi_column", kwargs, "ndvi-col-child")
+    def submit_ndvi_column_subprocess(self, record: JobRecord, **run_kwargs) -> Future:
+        """Run a per-year NDVI (date-column) job
+        (:func:`geofuse.jobs.runners.run_ndvi_column`) in a fresh subprocess."""
+        return self._submit(
+            record, "ndvi_column", _ndvi_args(run_kwargs), "ndvi-col-child"
+        )
 
     def shutdown(self, wait: bool = True) -> None:
         self._pool.shutdown(wait=wait, cancel_futures=True)
@@ -452,28 +344,20 @@ def _without_cache(dataset_data: dict) -> dict:
     return {k: v for k, v in dataset_data.items() if k != "cache_ref"}
 
 
-def _ndvi_common(args: dict) -> dict:
-    """The arguments both NDVI runners take, from a wrapper's ``locals()``."""
-    chains = args["chains"]
-    return {
-        "fname": args["fname"],
-        "dataset_data": _trim_ndvi_dataset_for_subprocess(args["dataset_data"]),
-        "cloud_pct": args["cloud_pct"],
-        "resolution": args["resolution"],
-        "buffer_m": args["buffer_m"],
-        "output_dir": args["output_dir"],
-        "save_geotiff": args["save_geotiff"],
-        "save_geojson": args["save_geojson"],
-        "save_gpkg": args["save_gpkg"],
-        "save_cluster_tiles": args["save_cluster_tiles"],
-        "satellite": args["satellite"],
-        "coverage_rescue": args["coverage_rescue"],
-        "temporal_reducers": tuple(args["temporal_reducers"]),
-        "water_mask": bool(args["water_mask"]),
-        "cloud_handling": str(args["cloud_handling"]),
-        "reflectance": str(args["reflectance"]),
-        "substitute_2012": bool(args["substitute_2012"]),
-        "preset": args["preset"],
-        "ee_project": args["ee_project"],
-        "chains": [dict(c) for c in chains] if chains else None,
-    }
+def _ndvi_args(run_kwargs: dict) -> dict:
+    """An NDVI runner's arguments as they cross the spawn boundary: the
+    dataset trimmed to the engine inputs, plain picklable option values."""
+    out = dict(run_kwargs)
+    out["dataset_data"] = _trim_ndvi_dataset_for_subprocess(out["dataset_data"])
+    for key, cast in (
+        ("temporal_reducers", tuple),
+        ("water_mask", bool),
+        ("cloud_handling", str),
+        ("reflectance", str),
+        ("substitute_2012", bool),
+    ):
+        if key in out:
+            out[key] = cast(out[key])
+    if "chains" in out:
+        out["chains"] = [dict(c) for c in out["chains"]] if out["chains"] else None
+    return out
