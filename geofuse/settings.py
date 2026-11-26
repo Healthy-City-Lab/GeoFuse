@@ -704,7 +704,34 @@ FUSION: dict[str, Setting] = {
 #: Objective metric of a longitudinal run unless one is chosen.
 LONGITUDINAL_DEFAULT_METRIC = LONGITUDINAL_METRICS[0]
 
-SCHEMAS: dict[str, dict[str, Setting]] = {"ndvi": NDVI, "gvi": GVI, "fusion": FUSION}
+# ────────────────────────────────────────────────────────────────────
+# CGI maps
+# ────────────────────────────────────────────────────────────────────
+
+CGI_MAP: dict[str, Setting] = {
+    "map_resolution_m": _int(
+        None, 5, 1000, "Cell size of the map (m); none = the study's CGI grid."
+    ),
+    "scaling": _choice(
+        "study", ("study", "raw", "minmax"), "As the study's map, raw, or min-max."
+    ),
+    "download": _bool(False, "Download the NDVI and GVI a year has no file for."),
+    "ndvi_season_start_month": _int(6, 1, 12, "First month of a downloaded NDVI."),
+    "ndvi_season_end_month": _int(9, 1, 12, "Last month of a downloaded NDVI."),
+    "ndvi_resolution_m": _int(10, 10, 1000, "Pixel size of a downloaded NDVI (m)."),
+    "ndvi_cloud_max": _int(10, 0, 100, "Cloud cover limit of a downloaded NDVI (%)."),
+    "gvi_grid_m": _int(50, 20, 500, "Sampling spacing of a downloaded GVI (m)."),
+    "gvi_max_year_difference": _int(
+        2, 0, 20, "Street-view captures accepted this many years from the map's."
+    ),
+}
+
+SCHEMAS: dict[str, dict[str, Setting]] = {
+    "ndvi": NDVI,
+    "gvi": GVI,
+    "fusion": FUSION,
+    "cgi_map": CGI_MAP,
+}
 
 #: One key that sets several settings at once (run files, presets, ``--set``):
 #: NDVI ``chains`` gives every date mode the same aggregation chains.
@@ -783,6 +810,9 @@ def check(engine: str, values: Mapping[str, Any]) -> dict[str, Any]:
         out[key] = schema[key].check(key, value)
     lo, hi = "season_start_month", "season_end_month"
     if engine == "ndvi" and lo in out and hi in out and out[lo] > out[hi]:
+        raise SettingError(f"'{lo}' must be on or before '{hi}'.")
+    lo, hi = "ndvi_season_start_month", "ndvi_season_end_month"
+    if engine == "cgi_map" and lo in out and hi in out and out[lo] > out[hi]:
         raise SettingError(f"'{lo}' must be on or before '{hi}'.")
     if engine == "fusion":
         _check_spatial(out)

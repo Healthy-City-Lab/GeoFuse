@@ -564,6 +564,83 @@ def _expand_fusion(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[Jo
     ]
 
 
+def _cgi_map_files(step: _rf.Step, key: str, by_step: dict[str, list[JobSpec]]):
+    """``{year: file or None}`` of one channel of a CGI map step (``""`` is
+    the year of a map without years); ``None`` marks a year to download."""
+    years = step.inputs["years"] or [""]
+    source = step.inputs[key]
+    if source is None:
+        return dict.fromkeys(years)
+    per_year = bool(step.inputs["years"])
+    if isinstance(source, _rf.Reference):
+        files = _reference_files(source, by_step, per_year)
+    else:
+        files = source
+        _require_files(
+            list(files.values())
+            if isinstance(files, dict)
+            else files
+            if isinstance(files, list)
+            else [files]
+        )
+    if not per_year:
+        return {"": files}
+    if isinstance(files, str):
+        return dict.fromkeys(years, files)
+    if isinstance(files, list):
+        files = {y: p for p, y in _rf.match_years_to_filenames(files, years).items()}
+    files = {str(k): v for k, v in files.items()}
+    missing = [y for y in years if y not in files]
+    if missing and not step.settings["download"]:
+        raise PlanError(
+            f"no {key.upper()} file for {', '.join(missing)}; give one or set "
+            "download = true."
+        )
+    return {y: files.get(y) for y in years}
+
+
+def _expand_cgi_map(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[JobSpec]:
+    from geofuse import cgi_generator
+
+    i = step.inputs
+    _require_files([i["area"]])
+    try:
+        formula = cgi_generator.load_formula(i["study"] or i["formula"], i["outcome"])
+    except cgi_generator.CgiMapError as exc:
+        raise PlanError(str(exc)) from None
+    if not (step.settings["map_resolution_m"] or formula.grid_spacing_m):
+        raise PlanError("give map_resolution_m (the formula records no grid spacing).")
+    folder = os.path.join(step.output_dir, "cgi_map")
+    years = i["years"] or [""]
+    maps = {}
+    for y in years:
+        stem = f"{step.name}_{y}" if y else step.name
+        maps[y] = os.path.join(folder, f"{stem}_cgi.tif")
+    return [
+        JobSpec(
+            step=step.key,
+            kind="cgi_map",
+            name=step.name,
+            output_dir=step.output_dir,
+            sources=[i["area"]],
+            merged=False,
+            group=None,
+            options={
+                "area": i["area"],
+                "formula": asdict(formula),
+                "maps": maps,
+                "ndvi": _cgi_map_files(step, "ndvi", by_step),
+                "gvi": _cgi_map_files(step, "gvi", by_step),
+            },
+            settings=dict(step.settings),
+            preset=None,
+            depends_on=list(step.depends_on),
+            resources=list(RESOURCES["cgi_map"]),
+            outputs={"folder": folder, "maps": maps},
+        )
+    ]
+
+
 def _physical_memory() -> int:
     from geofuse.parallel import physical_memory_bytes
 
@@ -573,7 +650,7 @@ def _physical_memory() -> int:
 def job_group(spec: JobSpec) -> str:
     if spec.kind in ("gvi", "gvi_column"):
         return "gpu"
-    return "fusion" if spec.kind == "fusion" else "light"
+    return "fusion" if spec.kind in ("fusion", "cgi_map") else "light"
 
 
 def levels(specs: Sequence[JobSpec]) -> list[int]:
@@ -600,6 +677,8 @@ def expand(run: _rf.RunFile, *, today: date | None = None) -> list[JobSpec]:
                 jobs = _expand_ndvi(step, today)
             elif step.engine == "gvi":
                 jobs = _expand_gvi(step, today)
+            elif step.engine == "cgi_map":
+                jobs = _expand_cgi_map(step, by_step)
             else:
                 jobs = _expand_fusion(step, by_step)
         except PlanError as exc:
@@ -1239,6 +1318,36 @@ def _build_fusion(spec: JobSpec) -> Submission:
     )
 
 
+def _build_cgi_map(
+    spec: JobSpec, *, model_path: str, pano_cache_db_path: str, ee_project: str | None
+) -> Submission:
+    o, s = spec.options, spec.settings
+    kwargs = {
+        "name": spec.name,
+        "area_path": o["area"],
+        "formula": o["formula"],
+        "maps": o["maps"],
+        "ndvi": o["ndvi"],
+        "gvi": o["gvi"],
+        "settings": dict(s),
+        "model_path": model_path,
+        "pano_cache_db_path": pano_cache_db_path,
+        "ee_project": ee_project,
+    }
+    params = {
+        "area_path": o["area"],
+        "formula_source": o["formula"]["source"],
+        "formula": o["formula"]["name"],
+        "maps": o["maps"],
+        "ndvi": o["ndvi"],
+        "gvi": o["gvi"],
+        **s,
+    }
+    return Submission(
+        "cgi_map", spec.name, params, "submit_cgi_map_subprocess", kwargs
+    )
+
+
 def build(
     spec: JobSpec,
     *,
@@ -1276,4 +1385,13 @@ def build(
         )
     if spec.kind == "fusion":
         return _build_fusion(spec)
+    if spec.kind == "cgi_map":
+        from geofuse.persistence.caches import pano_db
+
+        return _build_cgi_map(
+            spec,
+            model_path=model_path or DEFAULT_MODEL_PATH,
+            pano_cache_db_path=pano_cache_db_path or pano_db(),
+            ee_project=ee_project,
+        )
     raise PlanError(f"Unknown job kind {spec.kind!r}.")

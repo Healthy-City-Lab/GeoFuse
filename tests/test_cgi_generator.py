@@ -6,7 +6,9 @@ Pinned here:
   study's own composite map gives it (same grid, radii, statistics, weights);
 - only cells whose centre lies inside the area are valued;
 - a hand-written formula is checked for its weights and radii;
-- the sidecar reports the coverage of every channel.
+- the sidecar reports the coverage of every channel;
+- a ``[[cgi_map]]`` step maps each year from its own files, and downloads
+  the files a year lacks when it may.
 """
 
 import json
@@ -109,6 +111,81 @@ class StudyMapTests(unittest.TestCase):
             self.assertGreater(row["share"], 0.9)
         self.assertGreater(cov["gvi_samples_in_reach"], 0)
         self.assertGreater(cov["ndvi_extent_share"], 0.9)
+
+    # ── A [[cgi_map]] step from its run file to its maps ────────
+
+    def _job(self, extra: str = ""):
+        from test_fusion_run import _Context
+
+        from geofuse import runfile
+        from geofuse.jobs import plans
+        from geofuse.jobs.cgi_map import run_cgi_map
+
+        doc = (
+            f"output_dir = {os.path.join(self.folder, 'job')!r}\n"
+            "[[cgi_map]]\n"
+            'name = "area"\n'
+            f"area = {self.area!r}\n"
+            f"study = {self.study!r}\n"
+            "years = [2015, 2018]\n"
+            "map_resolution_m = 100\n"
+            'scaling = "raw"\n' + extra
+        )
+        path = os.path.join(self.folder, "map.toml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(doc)
+        (spec,) = plans.expand(runfile.load(path, ()))
+        sub = plans.build(spec)
+        ctx = _Context()
+        return spec, run_cgi_map(ctx, **sub.kwargs)
+
+    def test_each_year_is_mapped_from_its_own_files(self):
+        spec, out = self._job(
+            f"ndvi = {{2015 = {os.path.join(self.folder, 'ndvi_2015.tif')!r}, "
+            f"2018 = {os.path.join(self.folder, 'ndvi_2018.tif')!r}}}\n"
+            f"gvi = {os.path.join(self.folder, 'gvi.gpkg')!r}\n"
+        )
+        maps = spec.outputs["maps"]
+        self.assertEqual(sorted(maps), ["2015", "2018"])
+        self.assertTrue(set(maps.values()) <= set(out["output_paths"]))
+        a, b = _cells(maps["2015"]), _cells(maps["2018"])
+        self.assertEqual(set(a), set(b))
+        self.assertFalse(np.allclose(list(a.values()), [b[c] for c in a]))
+
+    def test_a_missing_year_is_downloaded(self):
+        from unittest import mock
+
+        import shutil
+
+        calls = []
+
+        def fake_ndvi(ctx, **kw):
+            calls.append(("ndvi", kw["start_date"], kw["end_date"], kw["buffer_m"]))
+            out = os.path.join(kw["output_dir"], f"{kw['output_name']}_ndvi.tif")
+            os.makedirs(kw["output_dir"], exist_ok=True)
+            shutil.copy(os.path.join(self.folder, "ndvi_2018.tif"), out)
+            return {"output_paths": [out]}
+
+        def fake_gvi(ctx, **kw):
+            year = kw["run_args"]["target_year"]
+            calls.append(("gvi", year, kw["run_args"]["buffer"]))
+            out = os.path.join(kw["output_dir"], f"area_{year}_gvi.gpkg")
+            os.makedirs(kw["output_dir"], exist_ok=True)
+            shutil.copy(os.path.join(self.folder, "gvi.gpkg"), out)
+            return {"output_paths": [out]}
+
+        with mock.patch("geofuse.jobs.runners.run_ndvi", fake_ndvi), mock.patch(
+            "geofuse.jobs.runners.run_gvi", fake_gvi
+        ):
+            _spec, out = self._job(
+                "download = true\n"
+                f"ndvi = {{2015 = {os.path.join(self.folder, 'ndvi_2015.tif')!r}}}\n"
+            )
+        gvi_r, ndvi_r = self.formula.radii()
+        self.assertIn(("ndvi", "2018-06-01", "2018-09-30", max(ndvi_r) + 20), calls)
+        self.assertIn(("gvi", 2015, max(gvi_r) + 50), calls)
+        self.assertIn(("gvi", 2018, max(gvi_r) + 50), calls)
+        self.assertEqual(len(out["output_paths"]), 7)
 
 
 class DefinitionTests(unittest.TestCase):

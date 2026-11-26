@@ -335,6 +335,11 @@ class JobExecutor:
             record, "ndvi_column", _ndvi_args(run_kwargs), "ndvi-col-child"
         )
 
+    def submit_cgi_map_subprocess(self, record: JobRecord, **run_kwargs) -> Future:
+        """Make CGI maps (:func:`geofuse.jobs.cgi_map.run_cgi_map`) in a fresh
+        subprocess."""
+        return self._submit(record, "cgi_map", run_kwargs, "cgi-map-child")
+
     def shutdown(self, wait: bool = True) -> None:
         self._pool.shutdown(wait=wait, cancel_futures=True)
 

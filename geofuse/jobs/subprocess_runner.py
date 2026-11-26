@@ -378,6 +378,7 @@ RUNNERS: dict[str, tuple[str, str]] = {
     "ndvi": ("geofuse.jobs.runners", "run_ndvi"),
     "ndvi_column": ("geofuse.jobs.runners", "run_ndvi_column"),
     "fusion": ("geofuse.jobs.runners", "run_fusion"),
+    "cgi_map": ("geofuse.jobs.cgi_map", "run_cgi_map"),
 }
 
 
