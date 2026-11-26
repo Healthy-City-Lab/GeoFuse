@@ -29,6 +29,7 @@ from geofuse import cgi_formulas as _cgi_formulas
 from geofuse import metric_sampling as _metric_sampling
 from geofuse import mixed_effects_scoring as _mes
 from geofuse import settings as _gf_settings
+from geofuse.jobs.fusion_outputs import composite_path, outcome_suffix
 from geofuse.jobs.outer_splits import finite_or_none, spatial_label
 from geofuse.persistence import caches
 from geofuse.vector_io import (
@@ -4148,11 +4149,12 @@ _MAP_PREVIEW_MAX_EDGE = 2000
 _MAP_PREVIEW_CELL_LIMIT = 4_000_000_000
 
 
-def _render_composite_map_viewer(results_view: dict, engine) -> None:
+def _render_composite_map_viewer(results_view: dict, engine, multi: bool) -> None:
     """Render the target outcome + selected study composite TIFFs together.
 
     The user picks which composite GeoTIFFs to display alongside the
-    target outcome (drawn from the loaded polygon / point file). All
+    target outcome (drawn from the loaded polygon / point file); a
+    multi-outcome run (``multi``) shows the outcome on screen's files. All
     composite subplots share a single colorbar fixed at [0, 1]; the
     target gets its own colorbar because its units differ. The figure
     is rendered at 300 dpi and laid out so the subplot count fills a
@@ -4164,11 +4166,12 @@ def _render_composite_map_viewer(results_view: dict, engine) -> None:
 
     # Discover composite TIFFs in the job folder: CGI + each standalone.
     composite_options: list[tuple[str, str]] = []
-    cgi_path = os.path.join(artifacts_dir, "composite_greenery.tif")
+    sfx = outcome_suffix(results_view.get("outcome_label"), multi)
+    cgi_path = composite_path(artifacts_dir, sfx)
     if os.path.isfile(cgi_path):
         composite_options.append(("CGI (combined)", cgi_path))
     for ch in _ALL_STANDALONE_CHANNELS:
-        path = os.path.join(artifacts_dir, f"composite_greenery_{ch}.tif")
+        path = composite_path(artifacts_dir, sfx, ch)
         if os.path.isfile(path):
             composite_options.append(
                 (f"{_CHANNEL_DISPLAY.get(ch, ch)} (standalone)", path)
@@ -6191,7 +6194,9 @@ def _render_fusion_results_body(output_dir: str) -> None:
     _render_decline_terms(results_view)
 
     # ── Composite map viewer ────────────────────────────────────
-    _render_composite_map_viewer(results_view, engine)
+    _render_composite_map_viewer(
+        results_view, engine, results.get("mode") == "multi"
+    )
     cgi_map_panel.render(
         results_view,
         output_dir,

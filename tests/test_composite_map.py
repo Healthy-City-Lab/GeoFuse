@@ -7,7 +7,9 @@ Pinned here:
   results bundle names no composite path;
 - with ``write_composite_map`` the GeoTIFF and the params file (with the
   raster's geometry) are both written;
-- the setting defaults to off.
+- the setting defaults to off;
+- a run with several outcomes writes each outcome's files under its own name,
+  and a CGI map reads each outcome's formula and settings.
 """
 
 import json
@@ -44,6 +46,15 @@ class CompositeMapTests(unittest.TestCase):
             _write_study(folder)
             _ctx, bundle = run_study(folder, _INPUTS, **extra)
             cls.runs[name] = bundle
+        folder = tempfile.mkdtemp(prefix="geofuse-composite-multi-")
+        _write_study(folder)
+        ctx, _ = run_study(
+            folder,
+            _INPUTS,
+            write_composite_map=True,
+            target_features_geojson=("outcome", "noise"),
+        )
+        cls.multi = ctx.extra["results"]["by_target"]
 
     def test_the_default_writes_the_params_and_no_map(self):
         bundle = self.runs["default"]
@@ -66,6 +77,19 @@ class CompositeMapTests(unittest.TestCase):
         self.assertEqual(
             bundle["composite_path"], os.path.join(root, "composite_greenery.tif")
         )
+
+    def test_each_outcome_has_its_own_files(self):
+        from geofuse import cgi_generator as cg
+
+        root = self.multi["outcome"]["artifacts_dir"]
+        self.assertFalse(os.path.exists(os.path.join(root, "composite_greenery.tif")))
+        for label in ("outcome", "noise"):
+            path = os.path.join(root, f"composite_greenery__{label}.tif")
+            self.assertEqual(self.multi[label]["composite_path"], path)
+            self.assertTrue(os.path.isfile(path))
+            formula = cg.from_study(root, label)
+            self.assertEqual(formula.name, self.multi[label]["cgi_formula"])
+            self.assertEqual(formula.grid_spacing_m, 50.0)
 
     def test_off_by_default(self):
         self.assertIs(settings.defaults("fusion")["write_composite_map"], False)

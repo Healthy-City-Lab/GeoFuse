@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 import numpy as np
@@ -32,6 +33,28 @@ from .outer_splits import (
 from .stage_ledger import StageLedger
 
 _log_fusion = get_logger("FUSION")
+
+# ────────────────────────────────────────────────────────────────────
+# Names of the per-outcome files of a run
+# ────────────────────────────────────────────────────────────────────
+
+#: Characters a file or folder name built from a label may not hold.
+UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def outcome_suffix(label: str | None, multi: bool) -> str:
+    """``__<label>`` on the files of one outcome of a multi-outcome run, else
+    nothing."""
+    return f"__{UNSAFE_NAME.sub('_', str(label))}" if multi else ""
+
+
+def composite_path(root: str, suffix: str = "", channel: str | None = None) -> str:
+    """``composite_greenery[_<channel>][__<outcome>].tif`` in ``root``: the
+    CGI's map, or a standalone channel's; its parameters are the same name
+    ending ``_params.json``."""
+    name = "composite_greenery" + (f"_{channel}" if channel else "") + suffix
+    return os.path.join(root, f"{name}.tif")
+
 
 _FUSION_STAGE_STEPS: tuple[tuple[str, str], ...] = (
     ("load_target", "Load target"),

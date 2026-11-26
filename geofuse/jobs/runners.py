@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import threading
 import time
@@ -51,6 +50,7 @@ from geofuse.jobs import (
 from geofuse.jobs import outer_splits as _outer
 from geofuse.jobs.fusion_outputs import (
     _STANDALONE_CHANNEL_LABELS,
+    UNSAFE_NAME,
     _build_fusion_ledger,
     _comparator_family,
     _comparator_report,
@@ -66,6 +66,8 @@ from geofuse.jobs.fusion_outputs import (
     _specificity_report,
     _write_fusion_outputs,
     comparison_channel,
+    composite_path,
+    outcome_suffix,
     paired_verdict,
     specificity_exposures,
     stage_timing_rows,
@@ -1142,8 +1144,6 @@ def run_ndvi_column(
 # ────────────────────────────────────────────────────────────────────
 
 
-_STUDY_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
-
 
 def _fmt_or_na(value: Any, spec: str) -> str:
     """``value`` formatted with ``spec`` for a log line, or ``n/a`` when it is
@@ -1581,7 +1581,7 @@ def _build_fusion_study_name(
     if suffix:
         parts.append(suffix)
     raw = "__".join(parts)
-    return _STUDY_NAME_UNSAFE.sub("_", raw).strip("_") or "fusion_study"
+    return UNSAFE_NAME.sub("_", raw).strip("_") or "fusion_study"
 
 
 def _spatial_df_list(spatial_adjust_df: "list[int] | None") -> list[int]:
@@ -2915,11 +2915,7 @@ def run_fusion(
                     composite_df,
                     os.path.join(
                         job_artifacts_root,
-                        (
-                            f"composite_entities__{_STUDY_NAME_UNSAFE.sub('_', label)}"
-                            if multi_outcome
-                            else "composite_entities"
-                        ),
+                        "composite_entities" + outcome_suffix(label, multi_outcome),
                     ),
                 )
                 output_paths.append(entity_table_path)
@@ -3079,8 +3075,8 @@ def run_fusion(
                     label=label,
                     log=_log_fusion,
                 )
-                ch_composite_path = os.path.join(
-                    job_artifacts_root, f"composite_greenery_{ch}.tif"
+                ch_composite_path = composite_path(
+                    job_artifacts_root, outcome_suffix(label, multi_outcome), ch
                 )
                 try:
                     if write_composite_map:
@@ -3356,8 +3352,8 @@ def run_fusion(
                 ),
             )
             report_dir = os.path.join(job_artifacts_root, "study_results")
-            cgi_composite_path = os.path.join(
-                job_artifacts_root, "composite_greenery.tif"
+            cgi_composite_path = composite_path(
+                job_artifacts_root, outcome_suffix(label, multi_outcome)
             )
             averaged_params: dict | None = dict(headline_params)
             try:
