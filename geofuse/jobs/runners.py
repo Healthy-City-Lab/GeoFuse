@@ -1309,6 +1309,8 @@ def _run_outer_splits(
         for r in _outer.distribution_rows(first_split.get("raw"))
         if r["exposure"] == "cgi" or r["exposure"] in set(standalones) | scored
     ]
+    # Each repeat's fit sets the engine's formula to its own form.
+    formula = engine.cgi_formula
     try:
         rows = []
         info = _outer.split_info(engine)
@@ -1395,6 +1397,7 @@ def _run_outer_splits(
         rows = None
     finally:
         engine._active_greenery_channel = "cgi"
+        engine.cgi_formula = formula
         engine._fit_label = "split 0"
         engine.split_data(random_state=int(split_seed), **split_kwargs)
         engine.best_params = dict(headline_params)
@@ -1507,6 +1510,7 @@ def _run_outer_null(
         ctx.progress(status_text=f"[{label}] Null outcome {done}/{total}...")
 
     report = None
+    formula = engine.cgi_formula
     try:
         report = _null.run(
             engine,
@@ -1541,6 +1545,7 @@ def _run_outer_null(
         return None
     finally:
         engine._active_greenery_channel = "cgi"
+        engine.cgi_formula = formula
         engine._fit_label = "split 0"
         engine.split_data(random_state=int(split_seed), **restore_split)
         engine.best_params = dict(headline_params)
@@ -3870,7 +3875,8 @@ def run_fusion(
                 ),
                 # Rows missing each covariate, and how many were dropped.
                 "covariate_missing": getattr(engine, "_covariate_missing_report", None),
-                "cgi_formula": cgi_formula,
+                # The formula of the swept form, which the composite uses.
+                "cgi_formula": engine.cgi_formula,
                 "config_hash": run_config_record["config_hash"],
                 # Distinct configurations scored on the held-out slice. A test
                 # set is a budget; this makes a spent one visible.
