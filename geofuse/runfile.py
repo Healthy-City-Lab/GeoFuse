@@ -70,7 +70,7 @@ CHANNEL_INPUTS = ("ndvi", "gvi")
 
 _STEP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _REFERENCE = re.compile(
-    r"^@(?P<engine>ndvi|gvi)\.(?P<step>[A-Za-z0-9][A-Za-z0-9_-]*)"
+    r"^@(?P<engine>ndvi|gvi|fusion)\.(?P<step>[A-Za-z0-9][A-Za-z0-9_-]*)"
     r"(?:\[(?P<statistic>[A-Za-z0-9_]+)\])?$"
 )
 
@@ -587,14 +587,14 @@ def _gvi_inputs(raw: dict, settings: dict, base: Path) -> dict:
 
 
 def parse_reference(value: Any) -> Reference | None:
-    """The :class:`Reference` a channel source names, or ``None``."""
+    """The :class:`Reference` a channel source or a study names, or ``None``."""
     if not isinstance(value, str) or not value.startswith("@"):
         return None
     m = _REFERENCE.match(value)
     if not m:
         raise RunFileError(
             f"{value!r} is not a step reference; write @ndvi.STEP, "
-            "@ndvi.STEP[statistic or chain] or @gvi.STEP."
+            "@ndvi.STEP[statistic or chain], @gvi.STEP or @fusion.STEP."
         )
     stat = m.group("statistic")
     if stat is not None and m.group("engine") != "ndvi":
@@ -741,7 +741,10 @@ def _cgi_map_inputs(raw: dict, settings: dict, base: Path) -> dict:
     study, formula = raw.get("study"), raw.get("formula")
     if (study is None) == (formula is None):
         raise RunFileError("Give exactly one of 'study' (a fusion run) or 'formula'.")
-    out["study"] = None if study is None else _path(study, base, "study")
+    ref = parse_reference(study)
+    if ref is not None and ref.engine != "fusion":
+        raise RunFileError(f"'study' must reference a [[fusion]] step, not {ref}.")
+    out["study"] = ref or (None if study is None else _path(study, base, "study"))
     if formula is None or isinstance(formula, dict):
         out["formula"] = formula
     else:
@@ -780,7 +783,9 @@ def _link(steps: list[Step]) -> None:
     by_key = {s.key: s for s in steps}
     for s in steps:
         refs = [
-            v for k in CHANNEL_INPUTS if isinstance(v := s.inputs.get(k), Reference)
+            v
+            for k in (*CHANNEL_INPUTS, "study")
+            if isinstance(v := s.inputs.get(k), Reference)
         ]
         for ref in refs:
             if ref.key not in by_key:

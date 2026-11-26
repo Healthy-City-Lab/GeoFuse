@@ -9,7 +9,8 @@ Pinned here:
 - the sidecar reports the coverage of every channel;
 - a ``[[cgi_map]]`` step maps each year from its own files, and downloads
   the files a year lacks when it may, through the Street View API with a key
-  and at the step's GVI grid spacing.
+  and at the step's GVI grid spacing;
+- ``study = "@fusion.STEP"`` maps the newest finished run of that step.
 """
 
 import json
@@ -198,6 +199,43 @@ class StudyMapTests(unittest.TestCase):
         runs = {c for c in calls if c[0] == "gvi run"}
         self.assertEqual(runs, {("gvi run", 100, "key")})
         self.assertEqual(len(out["output_paths"]), 7)
+
+    def test_a_fusion_step_of_the_run_file_is_mapped(self):
+        from test_fusion_run import _SETTINGS, _Context
+
+        from geofuse import runfile
+        from geofuse.jobs import plans
+        from geofuse.jobs.cgi_map import run_cgi_map
+
+        doc = (
+            f"output_dir = {os.path.join(self.folder, 'out')!r}\n"
+            "[[fusion]]\n"
+            'name = "t"\n'
+            'target = "cohort.gpkg"\n'
+            'outcomes = ["outcome"]\n'
+            'negative_controls = ["grip"]\n'
+            'covariates = ["age"]\n'
+            'categorical = ["sex"]\n' + _INPUTS + _SETTINGS + "\n[[cgi_map]]\n"
+            'name = "linked"\n'
+            f"area = {self.area!r}\n"
+            'study = "@fusion.t"\n'
+            'scaling = "raw"\n'
+            f"ndvi = {os.path.join(self.folder, 'ndvi_2015.tif')!r}\n"
+            f"gvi = {os.path.join(self.folder, 'gvi.gpkg')!r}\n"
+        )
+        path = os.path.join(self.folder, "linked.toml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(doc)
+        fusion, spec = plans.expand(runfile.load(path, ()))
+        self.assertEqual(spec.depends_on, [fusion.step])
+        self.assertIsNone(spec.options["formula"])
+        # The study's own run is the newest finished run of step "t".
+        run_cgi_map(_Context(), **plans.build(spec).kwargs)
+        self.assertEqual(_cells(spec.outputs["maps"][""]), _cells(self.out))
+        kwargs = plans.build(spec).kwargs
+        kwargs["study"] = {**kwargs["study"], "name": "another"}
+        with self.assertRaises(cg.CgiMapError):
+            run_cgi_map(_Context(), **kwargs)
 
 
 class DefinitionTests(unittest.TestCase):

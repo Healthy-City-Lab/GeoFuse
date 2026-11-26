@@ -706,6 +706,7 @@ class TabParityTests(_Case):
             f"""
             output_dir = {self.out!r}
             [[fusion]]
+            name = "cohort"
             target = "cohort.gpkg"
             outcomes = ["cesd"]
             negative_controls = ["grip"]
@@ -735,6 +736,7 @@ class TabParityTests(_Case):
             f"""
             output_dir = {self.out!r}
             [[fusion]]
+            name = "cohort"
             target = "cohort.gpkg"
             outcomes = ["cesd"]
             negative_controls = ["grip"]
@@ -776,6 +778,7 @@ class TabParityTests(_Case):
             f"""
             output_dir = {self.out!r}
             [[fusion]]
+            name = "cohort"
             target = "cohort.gpkg"
             outcomes = ["cesd"]
             covariates = ["age"]
@@ -819,6 +822,7 @@ class TabParityTests(_Case):
             f"""
             output_dir = {self.out!r}
             [[fusion]]
+            name = "cohort"
             target = "cohort.gpkg"
             outcomes = ["cesd"]
             comparators = ["grip", "age"]
@@ -852,6 +856,7 @@ class TabParityTests(_Case):
             f"""
             output_dir = {self.out!r}
             [[fusion]]
+            name = "cohort"
             target = "cohort.gpkg"
             outcomes = ["cesd"]
             categorical = ["age"]
@@ -887,6 +892,7 @@ class TabParityTests(_Case):
             f"""
             output_dir = {self.out!r}
             [[fusion]]
+            name = "cohort"
             target = "cohort.gpkg"
             outcomes = ["cesd"]
             covariates = ["age"]
@@ -928,6 +934,7 @@ class TabParityTests(_Case):
             f"""
             output_dir = {self.out!r}
             [[fusion]]
+            name = "cohort"
             target = "cohort.gpkg"
             outcomes = ["cesd"]
             index_form = "linear"

@@ -62,7 +62,7 @@ gvi = "@gvi.area"                  # a file, {year = file}, [files], or @gvi.STE
     "cgi_map": """\
 name = "area"                      # names the maps: <name>[_<year>]_cgi.tif
 area = "data/area.gpkg"            # polygons; only cells inside are computed
-study = "output_results/fusion/<run>"   # a fusion results folder, or:
+study = "output_results/fusion/<run>"   # a fusion results folder, @fusion.STEP, or:
 # formula = "formula.toml"         # formula = name, [parameters] radii, stats, weights
 # outcome = "outcome"              # one outcome of a multi-outcome study
 # years = [2015, 2018]             # one map per year, from that year's files

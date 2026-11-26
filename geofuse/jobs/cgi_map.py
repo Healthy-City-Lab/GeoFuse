@@ -6,6 +6,10 @@ resource slot (:mod:`geofuse.jobs.locks`) while it runs. The downloads cover
 the area grown by the formula's radius, so every cell's disc lies inside the
 data, and land in ``<output>/cgi_map/<name>_inputs/``. The GVI comes from
 the scraper, or from the Street View API with ``gvi_download_mode = "api"``.
+
+A step that maps a fusion step of the same run file (``study =
+"@fusion.STEP"``) reads the formula of that step's newest finished run when
+the job starts, as the fusion run's folder is only named once it runs.
 """
 
 from __future__ import annotations
@@ -129,11 +133,12 @@ def run_cgi_map(
     *,
     name: str,
     area_path: str,
-    formula: dict,
+    formula: dict | None,
     maps: dict[str, str],
     ndvi: dict[str, str | None],
     gvi: dict[str, str | None],
     settings: dict,
+    study: dict | None = None,
     model_path: str | None = None,
     api_key: str | None = None,
     pano_cache_db_path: str | None = None,
@@ -141,8 +146,20 @@ def run_cgi_map(
 ) -> dict:
     """Write one CGI map per entry of ``maps`` (``{year: path}``, ``""`` for a
     map without a year) from that year's ``ndvi`` / ``gvi`` file, downloading
-    a missing one when ``settings["download"]``."""
-    f = cg.load_formula(formula)
+    a missing one when ``settings["download"]``. Without a ``formula``, the
+    formula is the newest finished run of the fusion step ``study`` names
+    (``{fusion_dir, name, outcome}``)."""
+    if formula is None:
+        from geofuse.jobs.fusion_outputs import latest_study
+
+        folder = latest_study(study["fusion_dir"], study["name"])
+        if folder is None:
+            raise cg.CgiMapError(
+                f"{study['source']}: no finished run in {study['fusion_dir']}."
+            )
+        _log("INFO", f"Formula of {study['source']}: {folder}")
+        formula = folder
+    f = cg.load_formula(formula, (study or {}).get("outcome"))
     area = cg.read_area(area_path)
     resolution = settings["map_resolution_m"] or f.grid_spacing_m
     ctx.progress(status_text="Building the CGI grid...")

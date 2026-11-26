@@ -71,6 +71,7 @@ from geofuse.jobs.fusion_outputs import (
     paired_verdict,
     specificity_exposures,
     stage_timing_rows,
+    study_folder,
     write_entity_table,
 )
 from geofuse.jobs.stage_ledger import DONE, FAILED, RUNNING, SKIPPED
@@ -1739,9 +1740,9 @@ _NOT_RECORDED = frozenset(
         "output_dir",
     }
 )
-#: Recorded settings that only say how a run computes, left out of its hash so
-#: changing them keeps the caches the hash names.
-_NOT_HASHED = frozenset({"outer_null_workers"})
+#: Recorded settings that only say how a run computes or what it is called,
+#: left out of its hash so changing them keeps the caches the hash names.
+_NOT_HASHED = frozenset({"outer_null_workers", "run_name"})
 
 
 def run_fusion(
@@ -1781,6 +1782,7 @@ def run_fusion(
     outer_null_stop_high: int | None = None,
     outer_null_workers: int | None = None,
     gvi_api_key: str | None = None,
+    run_name: str | None = None,
     ndvi_start_date: str | None = None,
     ndvi_end_date: str | None = None,
     ndvi_project_id: str | None = None,
@@ -2161,13 +2163,15 @@ def run_fusion(
 
         cache_dir = os.path.join(output_dir, "fusion_cache")
 
-        # Per-run artifact folder so reruns don't overwrite each other.
+        # Per-run artifact folder so reruns don't overwrite each other; the
+        # run's name lets a later step find its newest one (``latest_study``).
         from datetime import datetime as _dt
 
-        _job_short = ctx.job_id.replace("-", "")[:8] if ctx.job_id else "anon"
-        job_stamp = _dt.now().strftime("%Y%m%dT%H%M%S")
-        job_artifacts_root = os.path.join(
-            output_dir, "fusion", f"{job_stamp}__{_job_short}"
+        job_artifacts_root = study_folder(
+            os.path.join(output_dir, "fusion"),
+            _dt.now().strftime("%Y%m%dT%H%M%S"),
+            ctx.job_id.replace("-", "")[:8] if ctx.job_id else "anon",
+            run_name,
         )
         os.makedirs(job_artifacts_root, exist_ok=True)
 

@@ -616,12 +616,35 @@ def _expand_cgi_map(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[J
 
     i = step.inputs
     _require_files([i["area"]])
-    try:
-        formula = cgi_generator.load_formula(i["study"] or i["formula"], i["outcome"])
-    except cgi_generator.CgiMapError as exc:
-        raise PlanError(str(exc)) from None
-    if not (step.settings["map_resolution_m"] or formula.grid_spacing_m):
-        raise PlanError("give map_resolution_m (the formula records no grid spacing).")
+    study = None
+    if isinstance(i["study"], _rf.Reference):
+        # The fusion step has not run yet: the job reads the formula of its
+        # newest finished run when it starts.
+        fusion = by_step[i["study"].key][0]
+        outcomes = fusion.options["outcomes"] if fusion.options["vector"] else []
+        if len(outcomes) > 1 and i["outcome"] not in outcomes:
+            raise PlanError(
+                f"{i['study']} fits several outcomes; name one of {outcomes} "
+                "with 'outcome'."
+            )
+        study = {
+            "fusion_dir": fusion.outputs["folder"],
+            "name": i["study"].step,
+            "outcome": i["outcome"] if len(outcomes) > 1 else None,
+            "source": str(i["study"]),
+        }
+        formula = None
+    else:
+        try:
+            formula = cgi_generator.load_formula(
+                i["study"] or i["formula"], i["outcome"]
+            )
+        except cgi_generator.CgiMapError as exc:
+            raise PlanError(str(exc)) from None
+        if not (step.settings["map_resolution_m"] or formula.grid_spacing_m):
+            raise PlanError(
+                "give map_resolution_m (the formula records no grid spacing)."
+            )
     folder = os.path.join(step.output_dir, "cgi_map")
     years = i["years"] or [""]
     maps = {}
@@ -639,7 +662,8 @@ def _expand_cgi_map(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[J
             group=None,
             options={
                 "area": i["area"],
-                "formula": asdict(formula),
+                "formula": asdict(formula) if formula else None,
+                "study": study,
                 "maps": maps,
                 "ndvi": _cgi_map_files(step, "ndvi", by_step),
                 "gvi": _cgi_map_files(step, "gvi", by_step),
@@ -1314,6 +1338,9 @@ def _build_fusion(spec: JobSpec) -> Submission:
         "target_layer": o["layer"] if vector else None,
         "target_cleanup_dir": None,
         "target_cleanup_file": None,
+        # A run file's step name, which ``@fusion.STEP`` finds; the tab's
+        # runs are named after their target.
+        "run_name": spec.step.partition(".")[2] or spec.name,
         "veg_path": veg_path,
         "ndvi_path": ndvi_path,
         "output_dir": spec.output_dir,
@@ -1339,10 +1366,12 @@ def _build_cgi_map(
     ee_project: str | None,
 ) -> Submission:
     o, s = spec.options, spec.settings
+    f = o["formula"]
     kwargs = {
         "name": spec.name,
         "area_path": o["area"],
-        "formula": o["formula"],
+        "formula": f,
+        "study": o["study"],
         "maps": o["maps"],
         "ndvi": o["ndvi"],
         "gvi": o["gvi"],
@@ -1354,8 +1383,8 @@ def _build_cgi_map(
     }
     params = {
         "area_path": o["area"],
-        "formula_source": o["formula"]["source"],
-        "formula": o["formula"]["name"],
+        "formula_source": f["source"] if f else o["study"]["source"],
+        "formula": f["name"] if f else None,
         "has_api_key": api_key is not None,
         "maps": o["maps"],
         "ndvi": o["ndvi"],
