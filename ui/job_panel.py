@@ -36,6 +36,7 @@ _EMOJI = {
     "ndvi_column": "🛰️",
     "gvi": "🌳",
     "gvi_column": "🌳",
+    "cgi_map": "🗺️",
 }
 _TERMINAL_LABELS = {
     "completed": "✅ Completed",
@@ -243,6 +244,20 @@ def _render_details(rec) -> None:
             f"GeoPackage={bool(p.get('save_gpkg'))} · "
             f"GeoJSON={bool(p.get('save_geojson'))} · "
             f"ClusterTiles={bool(p.get('save_cluster_tiles'))}"
+        )
+    elif rec.type == "cgi_map":
+        st.write(
+            f"**Formula:** `{p.get('formula', '?')}` from "
+            f"{p.get('formula_source', '?')}"
+        )
+        st.write(f"**Area:** {os.path.basename(str(p.get('area_path', '?')))}")
+        maps = p.get("maps") or {}
+        years = ", ".join(y for y in maps if y) or "one map"
+        st.write(f"**Maps:** {len(maps)} ({years})")
+        st.write(
+            f"**Resolution:** {p.get('map_resolution_m') or 'the study grid'} m · "
+            f"**Scaling:** {p.get('scaling', 'study')} · "
+            f"**Downloads:** {'on' if p.get('download') else 'off'}"
         )
     elif rec.type == "fusion":
         st.write(

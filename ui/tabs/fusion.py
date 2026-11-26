@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import cgi_map_panel
 import folium
 import geopandas as gpd
 import matplotlib.pyplot as plt
@@ -6191,14 +6192,15 @@ def _render_fusion_results_body(output_dir: str) -> None:
 
     # ── Composite map viewer ────────────────────────────────────
     _render_composite_map_viewer(results_view, engine)
-    # TODO: enable once geofuse.cgi_generator.generate is implemented.
-    with st.expander("Generate CGI Map", expanded=False):
-        st.caption(
-            "Planned: this study's CGI over a whole area, computed from its "
-            "channels, radii, statistics, formula and weights on the same grid, "
-            "so it can be mapped where no target sits. Not available yet."
-        )
-        st.button("Generate CGI Map", disabled=True, key="fusion_generate_cgi_map")
+    cgi_map_panel.render(
+        results_view,
+        output_dir,
+        (
+            st.session_state.get("fusion_results_outcome_pick")
+            if results.get("mode") == "multi"
+            else None
+        ),
+    )
 
     # ── Mixed-effects post-hoc metrics CSV viewer ───────────────
     try:
