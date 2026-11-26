@@ -56,6 +56,7 @@ from .crs_utils import (
     normalize_geographic_gdf_to_wgs84,
     reproject_geodataframe_to_wgs84,
     select_grid_crs_with_warning,
+    write_cell_raster,
 )
 from .logger import attach_external_logger, get_logger
 from .raster_sampling import LazyRasterArray
@@ -10103,61 +10104,20 @@ class MetricFusionEngine:
 
         # 7. Create raster
         logger.info(f"Saving composite greenery map to {output_path}")
-        from rasterio.windows import Window
-
         rows_arr = np.asarray(points_gdf["row"].values, dtype=np.int64)
         cols_arr = np.asarray(points_gdf["col"].values, dtype=np.int64)
         vals_arr = np.asarray(composite, dtype=np.float32)
-
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-
-        # A CGI grid of exposed cells can span a country-wide extent that is
-        # mostly empty (entities clustered in a few cities). Scatter-then-write
-        # a dense (height × width) array only when it fits a modest budget;
-        # above it, write in row bands into a SPARSE_OK GeoTIFF so neither
-        # memory nor disk scale with the empty inter-cluster void.
-        dense_cell_limit = 120_000_000  # ~0.45 GB as float32
-        sparse_grid = height * width > dense_cell_limit
-        creation_opts = default_geotiff_creation_options(
-            rasterio.float32, sparse=sparse_grid
-        )
-
-        with rasterio.open(
+        write_cell_raster(
             output_path,
-            "w",
-            driver="GTiff",
+            rows_arr,
+            cols_arr,
+            vals_arr,
+            transform=transform,
+            crs=crs,
             height=height,
             width=width,
-            count=1,
-            dtype=rasterio.float32,
-            crs=crs,
-            transform=transform,
-            nodata=float("nan") if sparse_grid else None,
-            **creation_opts,
-        ) as dst:
-            if not sparse_grid:
-                composite_grid = np.full((height, width), np.nan, dtype=np.float32)
-                composite_grid[rows_arr, cols_arr] = vals_arr
-                dst.write(composite_grid, 1)
-            else:
-                band_rows = max(1, min(height, 4_000_000 // max(1, width)))
-                order = np.argsort(rows_arr, kind="stable")
-                rs, cs, vs = rows_arr[order], cols_arr[order], vals_arr[order]
-                for band_start in range(0, height, band_rows):
-                    band_stop = min(band_start + band_rows, height)
-                    lo = int(np.searchsorted(rs, band_start, "left"))
-                    hi = int(np.searchsorted(rs, band_stop, "left"))
-                    if hi == lo:
-                        continue
-                    block = np.full(
-                        (band_stop - band_start, width), np.nan, dtype=np.float32
-                    )
-                    block[rs[lo:hi] - band_start, cs[lo:hi]] = vs[lo:hi]
-                    dst.write(
-                        block,
-                        1,
-                        window=Window(0, band_start, width, band_stop - band_start),
-                    )
+        )
 
         # Composite is the user-visible fusion output — build overviews so
         # the result viewer (Folium) renders the full raster instantly.

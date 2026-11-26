@@ -130,6 +130,71 @@ def raster_geographic_bounds(
         return None
 
 
+def write_cell_raster(
+    path: str,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    values: np.ndarray,
+    *,
+    transform,
+    crs,
+    height: int,
+    width: int,
+) -> str:
+    """Write one float32 band holding ``values`` at the grid cells
+    ``(rows, cols)`` and NaN everywhere else. Returns ``path``.
+
+    A grid of scattered cells can span a country-wide extent that is mostly
+    empty (cells clustered in a few cities). A dense ``height × width`` array
+    is scattered and written only when it fits a modest budget; above it the
+    band is written in row bands into a SPARSE_OK GeoTIFF, so neither memory
+    nor disk scale with the empty space between clusters.
+    """
+    from rasterio.windows import Window
+
+    rows = np.asarray(rows, dtype=np.int64)
+    cols = np.asarray(cols, dtype=np.int64)
+    values = np.asarray(values, dtype=np.float32)
+    dense_cell_limit = 120_000_000  # ~0.45 GB as float32
+    sparse_grid = height * width > dense_cell_limit
+    creation_opts = default_geotiff_creation_options(
+        rasterio.float32, sparse=sparse_grid
+    )
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=height,
+        width=width,
+        count=1,
+        dtype=rasterio.float32,
+        crs=crs,
+        transform=transform,
+        nodata=float("nan") if sparse_grid else None,
+        **creation_opts,
+    ) as dst:
+        if not sparse_grid:
+            grid = np.full((height, width), np.nan, dtype=np.float32)
+            grid[rows, cols] = values
+            dst.write(grid, 1)
+            return path
+        band_rows = max(1, min(height, 4_000_000 // max(1, width)))
+        order = np.argsort(rows, kind="stable")
+        rs, cs, vs = rows[order], cols[order], values[order]
+        for band_start in range(0, height, band_rows):
+            band_stop = min(band_start + band_rows, height)
+            lo = int(np.searchsorted(rs, band_start, "left"))
+            hi = int(np.searchsorted(rs, band_stop, "left"))
+            if hi == lo:
+                continue
+            block = np.full((band_stop - band_start, width), np.nan, dtype=np.float32)
+            block[rs[lo:hi] - band_start, cs[lo:hi]] = vs[lo:hi]
+            dst.write(
+                block, 1, window=Window(0, band_start, width, band_stop - band_start)
+            )
+    return path
+
+
 def build_internal_overviews(
     path: str,
     factors: tuple[int, ...] = (2, 4, 8),
