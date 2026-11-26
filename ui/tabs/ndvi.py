@@ -5,7 +5,6 @@ from datetime import date, timedelta
 
 import folium
 import geopandas as gpd
-import matplotlib.pyplot as plt
 import numpy as np
 import rasterio
 import streamlit as st
@@ -24,7 +23,6 @@ from map_preview import (
     add_black_point_layer,
     add_study_area_layers,
     add_uniform_point_layer,
-    trim_point_gdf_for_display,
 )
 from preset_row import finish as finish_presets
 from preset_row import refresh_if_stale, render_preset_row
@@ -1742,7 +1740,7 @@ def render(output_dir: str) -> None:
                             add_mercator_image_overlay_from_file(
                                 m_ndvi_result,
                                 tif_path,
-                                cmap=plt.get_cmap("RdYlGn"),
+                                cmap_name="RdYlGn",
                                 vmin=-0.2,
                                 vmax=1.0,
                                 extra_nodata_values=(0,),
@@ -1777,9 +1775,7 @@ def render(output_dir: str) -> None:
 
                 if show_points and ds.get("results") is not None:
                     try:
-                        gdf_pts, trim_msg = trim_point_gdf_for_display(ds["results"])
-                        if trim_msg:
-                            st.warning(f"{ds_name}: {trim_msg}")
+                        gdf_pts = ds["results"]
                         tooltip_fields = (
                             ["NDVI", "ndvi_date"]
                             if "ndvi_date" in gdf_pts.columns

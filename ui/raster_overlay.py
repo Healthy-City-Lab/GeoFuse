@@ -13,6 +13,12 @@ here: bilinear/cubic would average the nodata sentinel with valid values and
 produce a fringe of mid-ramp pixels that aren't equal to the sentinel
 anymore, leaving a coloured halo around the polygon.
 
+The warp writes straight into a grid of at most ``PREVIEW_MAX_PX`` pixels a
+side, so a large raster costs one decimated read rather than a full-size
+image the map could never show. A file's image is cached by its path, size
+and modification time; the layer opacity is applied by Leaflet, so moving
+the opacity slider reuses the cached image.
+
 This module is shared by the NDVI and GVI result inspectors.
 """
 
@@ -20,10 +26,14 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 
 import folium
+import matplotlib
 import numpy as np
 import rasterio
+import streamlit as st
+from affine import Affine
 from PIL import Image as PILImage
 from rasterio.transform import array_bounds
 from rasterio.warp import (
@@ -38,6 +48,61 @@ from rasterio.warp import (
 # nothing in real data collides with it.
 _REPROJECT_NODATA = -9999.0
 
+#: Longest side, in pixels, of a preview image.
+PREVIEW_MAX_PX = 2048
+
+_DST_CRS = "EPSG:3857"
+
+
+def _preview_grid(src_crs, src_transform, src_w: int, src_h: int):
+    """``(transform, width, height)`` of the EPSG:3857 preview grid: the
+    source's native resolution, coarsened to ``PREVIEW_MAX_PX`` a side."""
+    bounds = array_bounds(src_h, src_w, src_transform)
+    dst_transform, dst_w, dst_h = calculate_default_transform(
+        src_crs, _DST_CRS, src_w, src_h, *bounds
+    )
+    dst_w, dst_h = int(dst_w), int(dst_h)  # type: ignore[arg-type]
+    shrink = max(dst_w, dst_h) / PREVIEW_MAX_PX
+    if shrink > 1:
+        w, h = max(1, round(dst_w / shrink)), max(1, round(dst_h / shrink))
+        dst_transform = dst_transform * Affine.scale(dst_w / w, dst_h / h)
+        dst_w, dst_h = w, h
+    return dst_transform, dst_w, dst_h
+
+
+def _png_url(values: np.ndarray, valid: np.ndarray, cmap_name: str, vmin, vmax):
+    """PNG data URL of ``values`` coloured by ``cmap_name`` over
+    ``[vmin, vmax]`` (clipped); pixels not ``valid`` are transparent."""
+    cmap = matplotlib.colormaps[cmap_name]
+    lut = (cmap(np.arange(cmap.N)) * 255).astype(np.uint8)
+    span = vmax - vmin if vmax > vmin else 1.0
+    norm = np.clip((np.where(valid, values, vmin) - vmin) / span, 0, 1)
+    rgba = lut[np.minimum((norm * cmap.N).astype(np.intp), cmap.N - 1)]
+    rgba[..., 3] = np.where(valid, 255, 0)
+    buff = io.BytesIO()
+    PILImage.fromarray(rgba).save(buff, format="PNG")
+    return f"data:image/png;base64,{base64.b64encode(buff.getvalue()).decode()}"
+
+
+def _lonlat_bounds(dst_transform, dst_w: int, dst_h: int):
+    """``(west, south, east, north)`` of the preview grid in EPSG:4326."""
+    x_min, y_max = dst_transform.c, dst_transform.f
+    x_max = x_min + dst_transform.a * dst_w
+    y_min = y_max + dst_transform.e * dst_h
+    w, s, e, n = transform_bounds(_DST_CRS, "EPSG:4326", x_min, y_min, x_max, y_max)
+    return float(w), float(s), float(e), float(n)
+
+
+def _attach(m, url: str, bounds, opacity: float, interactive: bool):
+    w_lon, s_lat, e_lon, n_lat = bounds
+    folium.raster_layers.ImageOverlay(
+        image=url,
+        bounds=[[s_lat, w_lon], [n_lat, e_lon]],
+        opacity=opacity,
+        interactive=interactive,
+    ).add_to(m)
+    return bounds
+
 
 def add_mercator_image_overlay(
     m: folium.Map,
@@ -45,7 +110,7 @@ def add_mercator_image_overlay(
     *,
     src_transform,
     src_crs,
-    cmap,
+    cmap_name: str,
     vmin: float,
     vmax: float,
     nodata_mask: np.ndarray,
@@ -54,58 +119,17 @@ def add_mercator_image_overlay(
 ) -> tuple[float, float, float, float]:
     """Warp ``arr`` to EPSG:3857, colourise, and attach an ImageOverlay.
 
-    Parameters
-    ----------
-    m : folium.Map
-        Map to add the overlay to.
-    arr : np.ndarray
-        2-D source raster in the CRS described by ``src_crs`` /
-        ``src_transform``.  Any dtype castable to float64.
-    src_transform : affine.Affine
-        Source affine transform (``rasterio.transform.Affine``).
-    src_crs : str | rasterio.crs.CRS
-        Source CRS (e.g. ``"EPSG:4326"``).
-    cmap : matplotlib.colors.Colormap
-        Already-resolved matplotlib colormap (e.g. ``plt.get_cmap("RdYlGn")``).
-    vmin, vmax : float
-        Value range used to normalise ``arr`` to ``[0, 1]`` for the colormap.
-        Values outside the range are clipped (not made transparent — that's
-        what ``nodata_mask`` is for).
-    nodata_mask : np.ndarray of bool
-        Same shape as ``arr``; True marks pixels that should be fully
-        transparent in the output (raster nodata, NaN, fill sentinels, etc).
-    opacity : float
-        Alpha applied to **valid** pixels (0-1).  Masked pixels are always
-        alpha=0.
-    interactive : bool
-        Forwarded to ``folium.raster_layers.ImageOverlay`` so the layer can
-        be hit-tested (NDVI inspector relies on this for click-to-inspect).
-
-    Returns
-    -------
-    (west, south, east, north) : tuple of float
-        Lat/lon bounding rectangle of the rendered overlay.  Useful for
-        ``fit_bounds`` / extent tracking by the caller.
+    ``arr`` is a 2-D raster in ``src_crs`` / ``src_transform``;
+    ``nodata_mask`` marks its transparent pixels. Values are clipped into
+    ``[vmin, vmax]`` for the colormap ``cmap_name``. ``opacity`` applies to
+    the valid pixels; ``interactive`` lets the layer be hit-tested. Returns
+    the overlay's ``(west, south, east, north)`` in lat/lon.
     """
-    # 1. Bake the mask into the data array so reproject can carry it through
-    #    as a single value.  We copy because callers reuse `arr` afterwards.
     src_arr = np.asarray(arr, dtype=np.float64).copy()
     src_arr[nodata_mask] = _REPROJECT_NODATA
-
-    # 2. Compute the destination grid in EPSG:3857 that matches the source's
-    #    native resolution as closely as possible.
-    src_h, src_w = src_arr.shape
-    src_bounds = array_bounds(src_h, src_w, src_transform)
-    dst_crs = "EPSG:3857"
-    dst_transform, dst_w, dst_h = calculate_default_transform(
-        src_crs, dst_crs, src_w, src_h, *src_bounds
+    dst_transform, dst_w, dst_h = _preview_grid(
+        src_crs, src_transform, src_arr.shape[1], src_arr.shape[0]
     )
-    # rasterio's stub types width/height as Optional but they're always int
-    # at runtime.
-    dst_w = int(dst_w)  # type: ignore[arg-type]
-    dst_h = int(dst_h)  # type: ignore[arg-type]
-
-    # 3. Warp with nearest so the sentinel survives bit-exact (no fringe).
     dst_arr = np.full((dst_h, dst_w), _REPROJECT_NODATA, dtype=np.float64)
     reproject(
         source=src_arr,
@@ -113,45 +137,51 @@ def add_mercator_image_overlay(
         src_transform=src_transform,
         src_crs=src_crs,
         dst_transform=dst_transform,
-        dst_crs=dst_crs,
+        dst_crs=_DST_CRS,
         src_nodata=_REPROJECT_NODATA,
         dst_nodata=_REPROJECT_NODATA,
         resampling=Resampling.nearest,
     )
-
-    # 4. Mercator extent of the reprojected grid → lat/lon corners for
-    #    folium.  ``transform_bounds`` returns the encompassing rectangle in
-    #    4326 — exactly the corners Leaflet will project back to the same
-    #    Mercator extent we just rendered into.
-    x_min = dst_transform.c
-    y_max = dst_transform.f
-    x_max = x_min + dst_transform.a * dst_w
-    y_min = y_max + dst_transform.e * dst_h
-    w_lon, s_lat, e_lon, n_lat = transform_bounds(
-        dst_crs, "EPSG:4326", x_min, y_min, x_max, y_max
+    valid = (dst_arr != _REPROJECT_NODATA) & ~np.isnan(dst_arr)
+    url = _png_url(dst_arr, valid, cmap_name, vmin, vmax)
+    return _attach(
+        m, url, _lonlat_bounds(dst_transform, dst_w, dst_h), opacity, interactive
     )
 
-    # 5. Colormap + alpha.  Clip into [vmin, vmax] then normalise to [0,1].
-    span = vmax - vmin if vmax > vmin else 1.0
-    norm = np.clip((dst_arr - vmin) / span, 0, 1)
-    colored = cmap(norm)
-    dst_mask = (dst_arr == _REPROJECT_NODATA) | np.isnan(dst_arr)
-    colored[..., 3] = np.where(dst_mask, 0, opacity)
 
-    # 6. PNG → data URL → ImageOverlay.
-    img_bytes = (colored * 255).astype(np.uint8)
-    buff = io.BytesIO()
-    PILImage.fromarray(img_bytes).save(buff, format="PNG")
-    img_url = f"data:image/png;base64,{base64.b64encode(buff.getvalue()).decode()}"
-
-    folium.raster_layers.ImageOverlay(
-        image=img_url,
-        bounds=[[s_lat, w_lon], [n_lat, e_lon]],
-        opacity=opacity,
-        interactive=interactive,
-    ).add_to(m)
-
-    return float(w_lon), float(s_lat), float(e_lon), float(n_lat)
+@st.cache_data(show_spinner=False, max_entries=16)
+def _file_overlay(
+    tif_path: str,
+    fingerprint: tuple,
+    band: int,
+    cmap_name: str,
+    vmin: float,
+    vmax: float,
+    extra_nodata_values: tuple[float, ...],
+):
+    """``(PNG data URL, lat/lon bounds)`` of one band of ``tif_path``.
+    ``fingerprint`` (size, mtime) makes a rewritten file a new cache entry."""
+    with rasterio.open(tif_path) as src:
+        dst_transform, dst_w, dst_h = _preview_grid(
+            src.crs, src.transform, src.width, src.height
+        )
+        dst_arr = np.full((dst_h, dst_w), _REPROJECT_NODATA, dtype=np.float64)
+        reproject(
+            source=rasterio.band(src, band),
+            destination=dst_arr,
+            dst_transform=dst_transform,
+            dst_crs=_DST_CRS,
+            dst_nodata=_REPROJECT_NODATA,
+            resampling=Resampling.nearest,
+        )
+        file_nodata = src.nodata
+    valid = (dst_arr != _REPROJECT_NODATA) & ~np.isnan(dst_arr)
+    if file_nodata is not None:
+        valid &= dst_arr != file_nodata
+    for v in extra_nodata_values:
+        valid &= dst_arr != v
+    url = _png_url(dst_arr, valid, cmap_name, vmin, vmax)
+    return url, _lonlat_bounds(dst_transform, dst_w, dst_h)
 
 
 def add_mercator_image_overlay_from_file(
@@ -159,42 +189,28 @@ def add_mercator_image_overlay_from_file(
     tif_path: str,
     *,
     band: int = 1,
-    cmap,
+    cmap_name: str,
     vmin: float,
     vmax: float,
     extra_nodata_values: tuple[float, ...] = (),
     opacity: float,
     interactive: bool = False,
 ) -> tuple[float, float, float, float]:
-    """Convenience wrapper that opens a GeoTIFF, reads one band, and builds
-    the nodata mask from the file's declared nodata plus any extra
-    sentinel values listed in ``extra_nodata_values``.
+    """:func:`add_mercator_image_overlay` for one band of a GeoTIFF. Its
+    declared nodata, NaN and any ``extra_nodata_values`` are transparent.
 
     NDVI inspector uses this with ``extra_nodata_values=(0,)`` because the
     pipeline writes ``0`` as a second, undeclared sentinel at the polygon
     edge that the file's metadata doesn't flag.
     """
-    with rasterio.open(tif_path) as src:
-        arr = src.read(band).astype(np.float64)
-        src_transform = src.transform
-        src_crs = src.crs
-        file_nodata = src.nodata
-
-    mask = np.isnan(arr)
-    if file_nodata is not None:
-        mask |= arr == file_nodata
-    for v in extra_nodata_values:
-        mask |= arr == v
-
-    return add_mercator_image_overlay(
-        m,
-        arr,
-        src_transform=src_transform,
-        src_crs=src_crs,
-        cmap=cmap,
-        vmin=vmin,
-        vmax=vmax,
-        nodata_mask=mask,
-        opacity=opacity,
-        interactive=interactive,
+    stat = os.stat(tif_path)
+    url, bounds = _file_overlay(
+        tif_path,
+        (stat.st_size, stat.st_mtime_ns),
+        band,
+        cmap_name,
+        float(vmin),
+        float(vmax),
+        tuple(extra_nodata_values),
     )
+    return _attach(m, url, bounds, opacity, interactive)

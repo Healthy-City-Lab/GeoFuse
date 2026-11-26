@@ -11,20 +11,26 @@ import folium
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import streamlit as st
 from folium.plugins import FastMarkerCluster
 from helpers import apply_buffer_m
 from pandas.api.types import is_scalar
 from shapely.geometry import mapping as shapely_mapping
 
 from geofuse.crs_utils import metres_per_degree_at_lat
+from geofuse.vector_io import geometry_sha256
 
 # Above this many point features, use Leaflet marker clustering (browser performance).
 MAP_CLUSTER_POINT_THRESHOLD = 500
-# Hard cap on points drawn (sample); caller may surface a warning.
-# Large layers use FastMarkerCluster (compact JSON); keep a ceiling for very heavy payloads.
-MAP_POINT_DISPLAY_MAX = 75_000
 # Include per-point tooltips in fast-cluster data only below this count (tooltip strings inflate JSON).
 MAP_FAST_CLUSTER_TOOLTIP_MAX = 8_000
+# Decimal places of the lat/lon sent to the browser (6 = about 0.1 m).
+_COORD_DECIMALS = 6
+
+
+def _latlon_rows(ys: np.ndarray, xs: np.ndarray) -> list[list[float]]:
+    """``[[lat, lon], ...]`` rounded for a compact page."""
+    return np.round(np.column_stack([ys, xs]), _COORD_DECIMALS).tolist()
 
 
 def _study_outline_style(feature: dict) -> Mapping[str, Any]:
@@ -45,33 +51,10 @@ def split_points_and_nonpoints(
     is_pt = types.isin(["Point", "MultiPoint"])
     nonpt = gdf.loc[~is_pt].copy()
     pt_src = gdf.loc[is_pt]
-    if pt_src.empty:
-        return nonpt, gdf.iloc[:0].copy()
     if not (pt_src.geometry.geom_type == "MultiPoint").any():
         return nonpt, pt_src.copy()
-    exploded: list[pd.Series] = []
-    for _, row in pt_src.iterrows():
-        geom = row.geometry
-        if geom is None or geom.is_empty:
-            continue
-        if geom.geom_type == "Point":
-            exploded.append(row)
-        elif geom.geom_type == "MultiPoint":
-            for p in geom.geoms:
-                nr = row.copy()
-                nr.geometry = p
-                exploded.append(nr)
-    if not exploded:
-        return nonpt, gdf.iloc[:0].copy()
-    pt_exp = gpd.GeoDataFrame(exploded, crs=gdf.crs)
-    return nonpt, pt_exp
-
-
-def trim_point_gdf_for_display(
-    gdf: gpd.GeoDataFrame, *, max_points: int = MAP_POINT_DISPLAY_MAX
-) -> tuple[gpd.GeoDataFrame, str | None]:
-    """Pass through unchanged. FastMarkerCluster handles large N client-side."""
-    return gdf, None
+    pt_exp = pt_src.explode(index_parts=False)
+    return nonpt, pt_exp[pt_exp.geometry.notna() & ~pt_exp.geometry.is_empty]
 
 
 def add_black_point_layer(
@@ -96,7 +79,7 @@ def add_black_point_layer(
     finite = np.isfinite(ys) & np.isfinite(xs)
     if not np.any(finite):
         return
-    data = np.column_stack([ys[finite], xs[finite]]).tolist()
+    data = _latlon_rows(ys[finite], xs[finite])
 
     callback = (
         "function(row) { "
@@ -177,10 +160,10 @@ def _point_coords_and_optional_tooltips(
     if len(base) == 0:
         return []
     if not include_tooltips or not tooltip_fields:
-        return np.column_stack([ys, xs]).tolist()
+        return _latlon_rows(ys, xs)
     fields = [f for f in tooltip_fields if f in base.columns]
     if not fields:
-        return np.column_stack([ys, xs]).tolist()
+        return _latlon_rows(ys, xs)
     alias_map = dict(
         zip(tooltip_fields, tooltip_aliases or tooltip_fields, strict=False)
     )
@@ -299,23 +282,36 @@ def add_study_area_layers(
         )
     if buffer_m <= 0:
         return None
-    buf_gdf = apply_buffer_m(raw_gdf, buffer_m)
-    bounds = tuple(float(v) for v in buf_gdf.total_bounds)
+    display, bounds = _buffer_footprint(raw_gdf, geometry_sha256(raw_gdf), buffer_m)
     bn = buffer_name if buffer_name is not None else f"{study_name} (buffer)"
-    # A thousands-of-disks footprint is drawn a few pixels wide, so its full
-    # vertex list is wasted bandwidth and a sluggish Leaflet layer. A tenth of
-    # the buffer distance is invisible at preview zoom.
-    display = buf_gdf.copy()
-    tol = buffer_m / 10.0
-    if buf_gdf.crs is not None and buf_gdf.crs.is_geographic:
-        tol /= metres_per_degree_at_lat(bounds[1])[1]
-    display.geometry = buf_gdf.geometry.simplify(tol)
     folium.GeoJson(
         display,
         name=bn,
         style_function=_buffer_style,
     ).add_to(m)
-    return bounds  # type: ignore[return-value]
+    return bounds
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _buffer_footprint(
+    _raw_gdf: gpd.GeoDataFrame, geometry_key: str, buffer_m: float
+) -> tuple[gpd.GeoDataFrame, tuple[float, float, float, float]]:
+    """``(display footprint, its bounds)`` of ``_raw_gdf`` grown by
+    ``buffer_m``; cached by the geometry hash ``geometry_key``, so editing
+    another setting does not buffer the study area again.
+
+    A thousands-of-disks footprint is drawn a few pixels wide, so its full
+    vertex list is wasted bandwidth and a sluggish Leaflet layer. A tenth of
+    the buffer distance is invisible at preview zoom.
+    """
+    buf_gdf = apply_buffer_m(_raw_gdf, buffer_m)
+    bounds = tuple(float(v) for v in buf_gdf.total_bounds)
+    display = buf_gdf.copy()
+    tol = buffer_m / 10.0
+    if buf_gdf.crs is not None and buf_gdf.crs.is_geographic:
+        tol /= metres_per_degree_at_lat(bounds[1])[1]
+    display.geometry = buf_gdf.geometry.simplify(tol)
+    return display, bounds  # type: ignore[return-value]
 
 
 def add_mixed_geojson_preview(
@@ -464,7 +460,7 @@ def add_outcome_colored_geometry_layer(
     if point_specs:
         if len(point_specs) > cluster_threshold:
             data = [
-                [float(lat), float(lon), hc, float(v)]
+                [round(lat, _COORD_DECIMALS), round(lon, _COORD_DECIMALS), hc, v]
                 for lat, lon, hc, v in point_specs
             ]
             outcome_callback = (

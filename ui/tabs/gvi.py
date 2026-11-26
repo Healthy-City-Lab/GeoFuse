@@ -5,8 +5,6 @@ from datetime import date
 
 import folium
 import geopandas as gpd
-import matplotlib
-import matplotlib.pyplot as plt
 import numpy as np
 import rasterio
 import streamlit as st
@@ -26,7 +24,6 @@ from map_preview import (
     add_black_point_layer,
     add_study_area_layers,
     add_uniform_point_layer,
-    trim_point_gdf_for_display,
 )
 from preset_row import finish as finish_presets
 from preset_row import refresh_if_stale, render_preset_row
@@ -1885,12 +1882,6 @@ def render(output_dir: str, parent_dir: str) -> None:
                                 arr = np.where(arr == nodata, np.nan, arr)
 
                     if np.any(np.isfinite(arr)):
-                        cmap_name = "OrRd" if "Terrain" in raster_layer else "Greens"
-                        try:
-                            cmap = matplotlib.colormaps[cmap_name]
-                        except (AttributeError, KeyError):
-                            cmap = plt.get_cmap(cmap_name)
-
                         # Mercator-warp + colorize via shared helper so the
                         # overlay aligns with the basemap (Leaflet otherwise
                         # linearly stretches an EPSG:4326 image in Mercator
@@ -1900,7 +1891,9 @@ def render(output_dir: str, parent_dir: str) -> None:
                             arr,
                             src_transform=meta["transform"],
                             src_crs=meta.get("crs") or "EPSG:4326",
-                            cmap=cmap,
+                            cmap_name=(
+                                "OrRd" if "Terrain" in raster_layer else "Greens"
+                            ),
                             vmin=0.0,
                             vmax=0.6,
                             nodata_mask=np.isnan(arr),
@@ -1921,9 +1914,6 @@ def render(output_dir: str, parent_dir: str) -> None:
                 if show_points and ds.get("results") is not None:
                     try:
                         gdf_viz = ds["results"].copy()
-                        gdf_viz, trim_msg = trim_point_gdf_for_display(gdf_viz)
-                        if trim_msg:
-                            st.warning(f"{ds_name}: {trim_msg}")
                         if "gvi_veg" in gdf_viz.columns:
                             gdf_viz["gvi_veg"] = gdf_viz["gvi_veg"].round(4)
                         if "gvi_ter" in gdf_viz.columns:
