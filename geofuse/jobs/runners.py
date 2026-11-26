@@ -22,7 +22,7 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -798,36 +798,65 @@ def _ndvi_on_progress_factory(
     return on_ndvi_progress
 
 
-def _ndvi_output_paths(
-    folder: str,
-    output_name: str,
-    temporal_reducers: Sequence[str],
-    *,
-    chains: Sequence[Mapping] | None = None,
-    save_geotiff: bool,
-    save_gpkg: bool,
-    save_geojson: bool,
-    save_cluster_tiles: bool,
-) -> list[str]:
-    """Existing files of one NDVI download, every statistic (or every
-    aggregation chain) in turn."""
+def _ndvi_options(args: dict) -> dict:
+    """``download_and_process`` options both NDVI runners pass, from the
+    runner's arguments (its ``locals()``); both ends of a range included."""
+    return {
+        "cloud_max": args["cloud_pct"],
+        "resolution": args["resolution"],
+        "write_geotiff": args["save_geotiff"],
+        "write_geojson": args["save_geojson"],
+        "write_geopackage": args["save_gpkg"],
+        "write_cluster_tiles": args["save_cluster_tiles"],
+        "satellite": args["satellite"],
+        "coverage_rescue": args["coverage_rescue"],
+        "temporal_reducers": args["temporal_reducers"],
+        "water_mask": args["water_mask"],
+        "cloud_handling": args["cloud_handling"],
+        "reflectance": args["reflectance"],
+        "substitute_2012": args["substitute_2012"],
+        "preset": args["preset"],
+        "end_inclusive": True,
+        "chains": args["chains"],
+    }
+
+
+def _ndvi_output_paths(folder: str, output_name: str, options: dict) -> list[str]:
+    """Existing files of one NDVI download (``options`` from
+    :func:`_ndvi_options`), every statistic (or every aggregation chain) in
+    turn."""
     paths: list[str] = []
     stems = output_stems(
-        output_name, normalize_temporal_reducers(temporal_reducers), chains or ()
+        output_name,
+        normalize_temporal_reducers(options["temporal_reducers"]),
+        options["chains"] or (),
     )
     for base in stems.values():
         stem = os.path.join(folder, base)
         for suffix, enabled in (
-            ("_ndvi.tif", save_geotiff),
-            ("_ndvi.gpkg", save_gpkg),
-            ("_ndvi.geojson", save_geojson),
+            ("_ndvi.tif", options["write_geotiff"]),
+            ("_ndvi.gpkg", options["write_geopackage"]),
+            ("_ndvi.geojson", options["write_geojson"]),
             ("_ndvi.json", True),
         ):
             if enabled and os.path.exists(stem + suffix):
                 paths.append(stem + suffix)
-        if save_cluster_tiles and os.path.isdir(stem + "_ndvi_tiles"):
+        if options["write_cluster_tiles"] and os.path.isdir(stem + "_ndvi_tiles"):
             paths.append(stem + "_ndvi_tiles")
     return paths
+
+
+def _pausable_cancel(ctx: JobContext) -> Callable[[], bool]:
+    """An engine's cancel check: polled at safe points (between tiles, at
+    stage boundaries), it blocks while the job is paused, so a pause holds the
+    run without dropping queued work."""
+
+    def check_cancel() -> bool:
+        if hasattr(ctx, "wait_while_paused"):
+            ctx.wait_while_paused()
+        return ctx.is_cancelled()
+
+    return check_cancel
 
 
 def run_ndvi(
@@ -867,43 +896,18 @@ def run_ndvi(
     """
     from geofuse.crs_utils import buffer_gdf_union_metres
 
+    options = _ndvi_options(locals())
     ctx.progress(status_text="Initializing Earth Engine...")
     engine = NDVIEngine(project_id=ee_project)
-    geometry = buffer_gdf_union_metres(dataset_data["raw"], buffer_m)
-
-    on_progress = _ndvi_on_progress_factory(ctx)
-
-    def check_cancel() -> bool:
-        # The engine polls this at safe points (between tiles, around retries),
-        # so blocking here pauses the download without dropping queued tiles.
-        if hasattr(ctx, "wait_while_paused"):
-            ctx.wait_while_paused()
-        return ctx.is_cancelled()
-
     result = engine.download_and_process(
-        geometry=geometry,
+        geometry=buffer_gdf_union_metres(dataset_data["raw"], buffer_m),
         start_date=start_date,
         end_date=end_date,
         output_name=output_name,
-        cloud_max=cloud_pct,
-        resolution=resolution,
         folder=output_dir,
-        cancel_callback=check_cancel,
-        ndvi_progress_callback=on_progress,
-        write_geotiff=save_geotiff,
-        write_geojson=save_geojson,
-        write_geopackage=save_gpkg,
-        write_cluster_tiles=save_cluster_tiles,
-        satellite=satellite,
-        coverage_rescue=coverage_rescue,
-        temporal_reducers=temporal_reducers,
-        water_mask=water_mask,
-        cloud_handling=cloud_handling,
-        reflectance=reflectance,
-        substitute_2012=substitute_2012,
-        preset=preset,
-        end_inclusive=True,
-        chains=chains,
+        cancel_callback=_pausable_cancel(ctx),
+        ndvi_progress_callback=_ndvi_on_progress_factory(ctx),
+        **options,
     )
 
     if result.get("status") == "cancelled":
@@ -911,16 +915,7 @@ def run_ndvi(
     if result.get("status") != "success":
         raise RuntimeError(result.get("message", "NDVI run failed"))
 
-    output_paths = _ndvi_output_paths(
-        output_dir,
-        output_name,
-        temporal_reducers,
-        chains=chains,
-        save_geotiff=save_geotiff,
-        save_gpkg=save_gpkg,
-        save_geojson=save_geojson,
-        save_cluster_tiles=save_cluster_tiles,
-    )
+    output_paths = _ndvi_output_paths(output_dir, output_name, options)
 
     ctx.progress(value=1.0, status_text="Completed")
     return {"output_paths": output_paths}
@@ -1080,6 +1075,7 @@ def run_ndvi_column(
     """
     from geofuse.crs_utils import buffer_gdf_union_metres
 
+    options = _ndvi_options(locals())
     gdf, years = _column_years(
         dataset_data["raw"], date_column, season_start_month, season_end_month
     )
@@ -1094,13 +1090,7 @@ def run_ndvi_column(
 
     engine = NDVIEngine(project_id=ee_project)
     output_paths: list[str] = [job_folder]
-
-    def check_cancel() -> bool:
-        # Blocking here pauses the Earth Engine download at a tile boundary;
-        # queued tiles are untouched and resume where they left off.
-        if hasattr(ctx, "wait_while_paused"):
-            ctx.wait_while_paused()
-        return ctx.is_cancelled()
+    check_cancel = _pausable_cancel(ctx)
 
     for idx, (year, year_gdf, start_d, end_d) in enumerate(years):
         if ctx.is_cancelled():
@@ -1128,26 +1118,11 @@ def run_ndvi_column(
             start_date=start_d,
             end_date=end_d,
             output_name=output_name,
-            cloud_max=cloud_pct,
-            resolution=resolution,
             folder=job_folder,
             cancel_callback=check_cancel,
             ndvi_progress_callback=on_progress,
-            write_geotiff=save_geotiff,
-            write_geojson=save_geojson,
-            write_geopackage=save_gpkg,
-            write_cluster_tiles=save_cluster_tiles,
-            satellite=satellite,
-            coverage_rescue=coverage_rescue,
             crs_override=crs_override,
-            temporal_reducers=temporal_reducers,
-            water_mask=water_mask,
-            cloud_handling=cloud_handling,
-            reflectance=reflectance,
-            substitute_2012=substitute_2012,
-            preset=preset,
-            end_inclusive=True,
-            chains=chains,
+            **options,
         )
         if result.get("status") == "cancelled":
             return {"output_paths": output_paths}
@@ -1155,18 +1130,7 @@ def run_ndvi_column(
             _log_ndvi("WARN", f"Year {year} failed: {result.get('message')}")
             continue
 
-        output_paths.extend(
-            _ndvi_output_paths(
-                job_folder,
-                output_name,
-                temporal_reducers,
-                chains=chains,
-                save_geotiff=save_geotiff,
-                save_gpkg=save_gpkg,
-                save_geojson=save_geojson,
-                save_cluster_tiles=save_cluster_tiles,
-            )
-        )
+        output_paths.extend(_ndvi_output_paths(job_folder, output_name, options))
 
     ctx.progress(value=1.0, status_text="Completed")
     return {"output_paths": output_paths}
@@ -2419,13 +2383,9 @@ def run_fusion(
                 ctx.set_extra(gvi_progress=gvi_progress)
                 ctx.heartbeat()
 
-            def cancel_check():
-                # Every fusion stage polls this, so blocking here holds the
-                # run at a stage boundary; the Optuna study, caches, and
-                # ledger are untouched and a resume continues from there.
-                if hasattr(ctx, "wait_while_paused"):
-                    ctx.wait_while_paused()
-                return ctx.is_cancelled()
+            # Every fusion stage polls this, so a pause holds the run at a
+            # stage boundary and a resume continues from there.
+            cancel_check = _pausable_cancel(ctx)
 
             # Give the engine the same predicate so its inner loops (coverage
             # probe, Optuna study, reporting resamples) can answer a cancel
@@ -3695,36 +3655,39 @@ def run_fusion(
             # ────────────────────────────────────────────
             # Repeated held-out splits
             # ────────────────────────────────────────────
+            # The repeats and their null calibration re-split and refit
+            # with the same settings.
+            outer_split_kwargs = {
+                "test_size": test_size,
+                "spatial_split": bool(spatial_split),
+                "spatial_block_size_m": spatial_block_size_m,
+                "n_spatial_blocks": n_spatial_blocks,
+                "spatial_split_mode": str(spatial_split_mode),
+            }
+            outer_fit_kwargs = {
+                "forms": index_forms,
+                "sweep_splits": int(sweep_splits),
+                "draws": int(outer_posterior_draws or posterior_draws),
+                "warmup": int(
+                    outer_posterior_warmup
+                    or outer_posterior_draws
+                    or posterior_warmup
+                ),
+                "chains": int(outer_posterior_chains or posterior_chains),
+                "warm_start": bool(outer_warm_start),
+                "synergy_warm_start": bool(synergy_warm_start),
+                "radius_prior": str(radius_prior),
+                "seed": 42,
+                "cancel_callback": cancel_check,
+            }
             outer_bundle: dict | None = None
             if int(outer_splits) > 1 or scale_ladder:
                 outer_bundle = _run_outer_splits(
                     engine,
                     k_splits=int(outer_splits),
                     split_seed=int(split_seed),
-                    split_kwargs={
-                        "fusion_df": fusion_df,
-                        "test_size": test_size,
-                        "spatial_split": bool(spatial_split),
-                        "spatial_block_size_m": spatial_block_size_m,
-                        "n_spatial_blocks": n_spatial_blocks,
-                        "spatial_split_mode": str(spatial_split_mode),
-                    },
-                    fit_kwargs={
-                        "forms": index_forms,
-                        "sweep_splits": int(sweep_splits),
-                        "draws": int(outer_posterior_draws or posterior_draws),
-                        "warmup": int(
-                            outer_posterior_warmup
-                            or outer_posterior_draws
-                            or posterior_warmup
-                        ),
-                        "chains": int(outer_posterior_chains or posterior_chains),
-                        "warm_start": bool(outer_warm_start),
-                        "synergy_warm_start": bool(synergy_warm_start),
-                        "radius_prior": str(radius_prior),
-                        "seed": 42,
-                        "cancel_callback": cancel_check,
-                    },
+                    split_kwargs={"fusion_df": fusion_df, **outer_split_kwargs},
+                    fit_kwargs=outer_fit_kwargs,
                     headline_params=headline_params,
                     metric=objective_metric,
                     first_split={
@@ -3823,29 +3786,8 @@ def run_fusion(
                             else {}
                         ),
                     },
-                    split_kwargs={
-                        "test_size": test_size,
-                        "spatial_split": bool(spatial_split),
-                        "spatial_block_size_m": spatial_block_size_m,
-                        "n_spatial_blocks": n_spatial_blocks,
-                        "spatial_split_mode": str(spatial_split_mode),
-                    },
-                    fit_kwargs={
-                        "forms": index_forms,
-                        "sweep_splits": int(sweep_splits),
-                        "draws": int(outer_posterior_draws or posterior_draws),
-                        "warmup": int(
-                            outer_posterior_warmup
-                            or outer_posterior_draws
-                            or posterior_warmup
-                        ),
-                        "chains": int(outer_posterior_chains or posterior_chains),
-                        "warm_start": bool(outer_warm_start),
-                        "synergy_warm_start": bool(synergy_warm_start),
-                        "radius_prior": str(radius_prior),
-                        "seed": 42,
-                        "cancel_callback": cancel_check,
-                    },
+                    split_kwargs=outer_split_kwargs,
+                    fit_kwargs=outer_fit_kwargs,
                     setup={
                         "config_hash": run_config_record.get("config_hash"),
                         "outcome": label,
