@@ -5,6 +5,7 @@
     geofuse ndvi AREA... --range 2019-05-01:2019-09-30 [--cloud-max 20 ...]
     geofuse gvi AREA... [--capture-mode column --year-column year ...]
     geofuse fusion --target COHORT.gpkg --outcome cesd --ndvi N.tif --gvi G.gpkg
+    geofuse cgi-map AREA.gpkg --study JOB|FOLDER --ndvi N.tif --gvi G.gpkg
 
 Each builds the one-step run file it stands for, then submits it to the shared
 supervisor (``--foreground`` runs it here; ``--plan`` only shows it). The
@@ -82,9 +83,42 @@ _FUSION_COLUMNS = (
 )
 
 
+def _engine(args) -> str:
+    return "cgi_map" if args.command == "cgi-map" else args.command
+
+
+def _cgi_map_step(args) -> dict:
+    if bool(args.study) == bool(args.formula):
+        raise CliError("Give --study (a fusion job or results folder) or --formula.")
+    step: dict = {
+        "name": args.name or _step_name(args.area, "cgi_map"),
+        "area": _absolute(args.area),
+    }
+    if args.study:
+        from types import SimpleNamespace
+
+        from geofuse.cli.results import bundle_path
+
+        found = bundle_path(SimpleNamespace(**{**vars(args), "run": args.study}))
+        step["study"] = str(found.parent.resolve())
+    else:
+        step["formula"] = _absolute(args.formula)
+    if args.outcome:
+        step["outcome"] = args.outcome
+    if args.year:
+        step["years"] = [int(y) for y in args.year]
+    for key in ("ndvi", "gvi"):
+        values = getattr(args, key)
+        if values:
+            step[key] = _channel(values, f"--{key}")
+    return step
+
+
 def _step(args) -> dict:
-    engine = args.command
-    if engine in ("ndvi", "gvi"):
+    engine = _engine(args)
+    if engine == "cgi_map":
+        step = _cgi_map_step(args)
+    elif engine in ("ndvi", "gvi"):
         step: dict = {
             "name": args.name or _step_name(args.study_area[0], engine),
             "study_area": [_absolute(p) for p in args.study_area],
@@ -140,7 +174,7 @@ def document(args) -> dict:
         "version": 1,
         "name": step["name"],
         "output_dir": _absolute(args.output_dir),
-        args.command: [step],
+        _engine(args): [step],
     }
 
 
@@ -166,7 +200,7 @@ def dumps(doc: dict) -> str:
         for key, value in doc.items()
         if not isinstance(value, list)
     ]
-    for engine in ("ndvi", "gvi", "fusion"):
+    for engine in ("ndvi", "gvi", "fusion", "cgi_map"):
         for step in doc.get(engine) or []:
             lines += ["", f"[[{engine}]]"]
             for key, value in step.items():
@@ -272,3 +306,35 @@ def add_parsers(sub, common) -> None:
         )
         p.set_defaults(func=cmd_quick, overrides=[], only=[])
         _add_setting_flags(p, (engine,), f"{engine.upper()} settings")
+
+    p = sub.add_parser(
+        "cgi-map", help="map a CGI over an area from a fusion run or a formula"
+    )
+    p.add_argument("area", help="the area to map (polygons)")
+    p.add_argument(
+        "--study", metavar="JOB|FOLDER", help="a fusion job or results folder"
+    )
+    p.add_argument(
+        "--formula", metavar="FILE", help="a formula definition (.toml / .json)"
+    )
+    p.add_argument("--outcome", help="one outcome of a multi-outcome study")
+    p.add_argument(
+        "--year", action="append", metavar="YYYY", help="a year to map (repeatable)"
+    )
+    p.add_argument(
+        "--ndvi",
+        nargs="+",
+        metavar="FILE",
+        help="NDVI file(s): one, several matched to years by name, or YEAR=FILE",
+    )
+    p.add_argument("--gvi", nargs="+", metavar="FILE", help="GVI file(s), as --ndvi")
+    p.add_argument("--name", help="the step and run name")
+    p.add_argument(
+        "-o", "--output-dir", default="output_results", help="where outputs go"
+    )
+    p.add_argument("--save", metavar="RUN.toml", help="also write the run file")
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--plan", action="store_true", help="only show the jobs")
+    how.add_argument("--foreground", action="store_true", help="run here until it ends")
+    p.set_defaults(func=cmd_quick, overrides=[], only=[], preset=None)
+    _add_setting_flags(p, ("cgi_map",), "CGI map settings")

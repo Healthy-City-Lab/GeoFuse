@@ -802,7 +802,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_action = actions.add_parser
     actions.add_parser = lambda name, **kw: add_action(name, parents=[common], **kw)
     t = actions.add_parser("template", help="print a commented run file")
-    t.add_argument("kind", choices=["pipeline", "ndvi", "gvi", "fusion"])
+    t.add_argument("kind", choices=["pipeline", "ndvi", "gvi", "fusion", "cgi_map"])
     t.add_argument("-o", "--output", help="write it to this file")
     v = actions.add_parser("validate", help="check a run file without running it")
     _add_run_args(v)
