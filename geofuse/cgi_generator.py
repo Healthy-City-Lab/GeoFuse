@@ -157,10 +157,11 @@ def from_study(path: str | os.PathLike, outcome: str | None = None) -> Formula:
         raise CgiMapError("The study recorded no CGI parameters.")
     config: dict = {}
     report = Path(bundle.get("report_dir") or "study_results")
+    name = f"run_config__{label}.json" if len(labels) > 1 else "run_config.json"
     # GUI runs record the report folder relative to where the GUI ran.
     for folder in (bundle_path.parent / report.name, report):
-        if (folder / "run_config.json").is_file():
-            config = json.loads((folder / "run_config.json").read_text("utf-8"))
+        if (folder / name).is_file():
+            config = json.loads((folder / name).read_text("utf-8"))
             break
     spacing = config.get("cgi_grid_spacing_m")
     return _check(
