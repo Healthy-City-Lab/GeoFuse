@@ -118,10 +118,11 @@ area.
 ## Fusion outputs
 
 Each run writes to its own timestamped folder, so reruns never overwrite earlier
-results.
+results. The folder ends with the run's name: its step name in a run file
+(which `study = "@fusion.STEP"` finds), the target's file name otherwise.
 
 ```text
-output_results/fusion/<YYYYMMDDTHHMMSS>__<short_job_id>/
+output_results/fusion/<YYYYMMDDTHHMMSS>__<short_job_id>__<name>/
 ├── composite_greenery.tif              composite raster, with write_composite_map
 ├── composite_greenery_params.json      discovered params + provenance, every run
 ├── composite_greenery_<channel>.tif    per standalone channel, with write_composite_map
@@ -161,7 +162,9 @@ output_results/fusion/<YYYYMMDDTHHMMSS>__<short_job_id>/
     └── standalone_<channel>/           per-standalone artifacts
 ```
 
-Multi-outcome runs suffix each basename with `__<outcome>`. `run_config.json`
+Multi-outcome runs suffix each basename with `__<outcome>`, the composite files
+and `composite_entities` included (`composite_greenery__<outcome>.tif`,
+`composite_greenery_<channel>__<outcome>_params.json`). `run_config.json`
 seeds the setup form when a job is re-run.
 
 ### Reading the results

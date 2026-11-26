@@ -248,7 +248,9 @@ Nothing below is pre-specified.
 - **CGI maps of an area.** `geofuse cgi-map`, a `[[cgi_map]]` run-file step or
   "Generate CGI Map" under the Fusion results applies a study's formula (or a
   formula file) to every cell of an area of interest, one map per year when
-  years are given, from that year's NDVI and GVI files or ones it downloads.
+  years are given, from that year's NDVI and GVI files or ones it downloads
+  (GVI by the scraper or the Street View API, at a chosen sampling grid). A
+  run file can map one of its own fusion steps (`study = "@fusion.STEP"`).
   Only cells whose centre lies inside the area are computed; each cell's
   channels come from the study's own per-pixel aggregation, so the map matches
   the study's values cell for cell. A sidecar reports each channel's coverage

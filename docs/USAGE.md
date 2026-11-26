@@ -783,10 +783,13 @@ geofuse cgi-map area.gpkg --study JOB --year 2015 --year 2018 --download
 - **Years.** With years, each year gets its own map from its own NDVI and GVI
   files: one file for every year, files matched to years by name, or a
   `{year = file}` table. With `download = true` (`--download`), a year
-  without a file gets one: NDVI over the season months
-  (`ndvi_season_start_month`..`ndvi_season_end_month`) and GVI captured within
-  `gvi_max_year_difference` years, both over the area grown by the formula's
-  radius.
+  without a file gets one, over the area grown by the formula's radius: NDVI
+  over the season months (`ndvi_season_start_month`..`ndvi_season_end_month`)
+  at `ndvi_resolution_m` under `ndvi_cloud_max`, and GVI sampled every
+  `gvi_grid_m` metres from captures within `gvi_max_year_difference` years.
+  The GVI comes from the scraper, or from the Street View API with
+  `gvi_download_mode = "api"` and a key stored with `geofuse credentials set
+  streetview-key` (the panel also takes one typed in).
 - **Scaling.** `scaling = "study"` (default) scales as the study's own map
   did, `"raw"` writes the formula's values, `"minmax"` rescales to [0, 1] over
   the map's cells.
@@ -816,7 +819,22 @@ gvi_weight = 40
 one. In a run file the step is `[[cgi_map]]` with `area`, `study` (and `outcome`)
 or `formula` (a file or an inline table), optional `years`, and `ndvi` / `gvi`
 as a fusion step takes them, references to `[[ndvi]]` / `[[gvi]]` steps
-included.
+included. `study = "@fusion.STEP"` maps a `[[fusion]]` step of the same file:
+the map waits for it and, when it starts, reads the newest finished run of
+that step in its output folder (a multi-outcome step needs `outcome`).
+
+```toml
+[[fusion]]
+name = "cohort"
+# ...
+[[cgi_map]]
+name = "city"
+area = "data/city.gpkg"
+study = "@fusion.cohort"
+years = [2015, 2018]
+download = true
+gvi_grid_m = 25
+```
 
 ### Presets, caches and credentials
 
