@@ -457,9 +457,14 @@ are not exchangeable entities.
   each slope adjusts for, and the captions say what was adjusted.
 - **Covariate impact**, **channel collinearity**, **composite maps** (when
   "Write composite map" / `write_composite_map` was on; off by default),
-  **mixed-effects metrics**, and an index of every file written. **Generate
-  CGI Map**, under the map viewer, is a placeholder for a planned full-area map
-  built from the study's definition; it is not available yet.
+  **mixed-effects metrics**, and an index of every file written.
+- **Generate CGI Map**, under the map viewer, maps this study's CGI (or a
+  formula file's) over an area of interest as a background job: pick the
+  area, the map resolution (the study's CGI grid by default), the scaling,
+  optional map years, and the NDVI and GVI files (one, or one per year with
+  the year in its name). "Download Missing NDVI and GVI" fetches the files a
+  year lacks. The maps this study made are listed under the button, each with
+  a preview and its coverage (see [CGI maps](#cgi-maps)).
 
 See [OUTPUTS.md](OUTPUTS.md) for the folder layout.
 
@@ -580,6 +585,8 @@ geofuse ndvi city.gpkg --range 2019-05-01:2019-09-30 --cloud-max 20
 geofuse gvi city.gpkg --capture-mode column --year-column year
 geofuse fusion --target cohort.gpkg --outcome cesd --covariate age \
     --ndvi city_ndvi.tif --gvi city_gvi.gpkg
+geofuse cgi-map area.gpkg --study JOB --year 2015 --year 2018 \
+    --ndvi ndvi_2015.tif ndvi_2018.tif --gvi city_gvi.gpkg
 ```
 
 Each submits its jobs and returns. `--foreground` runs them in this terminal
@@ -752,8 +759,64 @@ geofuse config set limits.job_threads 8      # BLAS threads of each fusion job
 geofuse results JOB                         # held-out score, direction, spatial adjustment, each channel alone, specificity, splits, null calibration, weights, radii
 geofuse results output_results/fusion/<run>/    # any run, dashboard runs included
 geofuse export JOB -o cgi.csv               # the per-entity CGI table (.gpkg, .csv or .geojson)
-geofuse cgi-map JOB area.gpkg               # planned full-area CGI map; exits 2, not available yet
 ```
+
+### CGI maps
+
+A CGI map applies a finished study's formula (or one written by hand) to a grid
+over an area of interest, so the index can be mapped where no target sits:
+
+```bash
+geofuse cgi-map area.gpkg --study JOB --ndvi ndvi.tif --gvi gvi.gpkg
+geofuse cgi-map area.gpkg --study output_results/fusion/<run>/ --outcome cesd ...
+geofuse cgi-map area.gpkg --formula formula.toml --map-resolution-m 25 ...
+geofuse cgi-map area.gpkg --study JOB --year 2015 --year 2018 --download
+```
+
+- **Grid.** Square cells of `map_resolution_m` (the study's CGI grid by
+  default), anchored at the origin of a planar CRS chosen for the area. Only
+  cells whose centre lies inside the area are computed.
+- **Values.** Each channel is reduced over a disc around every cell centre at
+  the formula's radius and statistic, by the pre-aggregation the study itself
+  ran (worker processes, the same rounding), so a cell holds the values the
+  study would score there; the formula then combines them with its weights.
+- **Years.** With years, each year gets its own map from its own NDVI and GVI
+  files: one file for every year, files matched to years by name, or a
+  `{year = file}` table. With `download = true` (`--download`), a year
+  without a file gets one: NDVI over the season months
+  (`ndvi_season_start_month`..`ndvi_season_end_month`) and GVI captured within
+  `gvi_max_year_difference` years, both over the area grown by the formula's
+  radius.
+- **Scaling.** `scaling = "study"` (default) scales as the study's own map
+  did, `"raw"` writes the formula's values, `"minmax"` rescales to [0, 1] over
+  the map's cells.
+- **Coverage.** The sidecar and the log report, per channel, the share of
+  cells with data within its radius, the share of the area grown by the NDVI
+  radius inside the NDVI raster, and the street-view samples within reach;
+  anything under 95 % is a warning.
+
+A formula file names a registered formula and its parameters:
+
+```toml
+formula = "weighted_average_gvi"   # or synergy_gm_gvi, weighted_average, synergy_gm
+grid_spacing_m = 50                # optional: the default map resolution
+whole_grid_scaling = false         # optional: what scaling "study" means
+
+[parameters]
+ndvi_radius = 200
+ndvi_stat = "mean"                 # mean, median or percentile
+gvi_radius = 300
+gvi_stat = "percentile"
+gvi_percentile = 75                # 10, 25, 50, 75 or 90
+ndvi_weight = 60
+gvi_weight = 40
+```
+
+`geofuse config template cgi_map -o map.toml` writes a commented run file for
+one. In a run file the step is `[[cgi_map]]` with `area`, `study` (and `outcome`)
+or `formula` (a file or an inline table), optional `years`, and `ndvi` / `gvi`
+as a fusion step takes them, references to `[[ndvi]]` / `[[gvi]]` steps
+included.
 
 ### Presets, caches and credentials
 

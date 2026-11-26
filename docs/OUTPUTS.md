@@ -96,6 +96,25 @@ root, one JSON file each (`"format": "geofuse-preset"`); built-ins ship inside
 
 ---
 
+## CGI map outputs
+
+```text
+output_results/cgi_map/
+├── <name>_cgi.tif              the map (float32, NaN outside the area), one band
+├── <name>_cgi.json             formula, sources, grid, coverage, value range
+├── <name>_<year>_cgi.tif       one per year, when years are given
+├── <name>_<year>_cgi.json
+└── <name>_inputs/              NDVI / GVI files downloaded for the map's years
+```
+
+The map's CRS is the planar CRS chosen for the area; cells are anchored at its
+origin with the map resolution. The GeoTIFF stores exact band statistics and
+overviews. In the sidecar, `coverage.channels.<channel>.share` is the share of
+cells with data within the channel's radius, `ndvi_extent_share` the share of
+the area grown by the NDVI radius inside the NDVI raster, and
+`gvi_samples_in_reach` the street-view samples within the GVI radius of the
+area.
+
 ## Fusion outputs
 
 Each run writes to its own timestamped folder, so reruns never overwrite earlier

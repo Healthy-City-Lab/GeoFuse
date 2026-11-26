@@ -244,9 +244,15 @@ Nothing below is pre-specified.
   discovered params with their provenance, which is all a composite needs to
   be rebuilt. The composite GeoTIFF itself is opt-in ("Write composite map",
   `write_composite_map`, off by default): it covers only the cells the
-  entities are exposed to, so for point entities it maps their locations. A
-  map of a whole area from a study's params is the planned `geofuse cgi-map`
-  command.
+  entities are exposed to, so for point entities it maps their locations.
+- **CGI maps of an area.** `geofuse cgi-map`, a `[[cgi_map]]` run-file step or
+  "Generate CGI Map" under the Fusion results applies a study's formula (or a
+  formula file) to every cell of an area of interest, one map per year when
+  years are given, from that year's NDVI and GVI files or ones it downloads.
+  Only cells whose centre lies inside the area are computed; each cell's
+  channels come from the study's own per-pixel aggregation, so the map matches
+  the study's values cell for cell. A sidecar reports each channel's coverage
+  of the area at its radius.
 - **Composite scaling.** "Scale composite map to [0, 1]" rescales the written
   map only; scores, the entity table and every reported effect use the raw
   composite.
