@@ -45,6 +45,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from geofuse import credentials
 from geofuse.jobs.state import TERMINAL, StateDir, now_iso
 from geofuse.persistence import caches
 
@@ -130,15 +131,6 @@ def resubmit(
         state, specs, run_name="rerun", owner=owner, restart_of=restart_of
     )
     return new_ids
-
-
-def _streetview_key() -> str | None:
-    from geofuse import credentials
-
-    try:
-        return credentials.get("streetview-key")
-    except credentials.CredentialError:
-        return None
 
 
 class Supervisor:
@@ -399,7 +391,7 @@ class Supervisor:
                 caches.remove_files(caches.greenery_cache_files(spec.output_dir))
             sub = self._build(
                 spec,
-                api_key=_streetview_key(),
+                api_key=credentials.lookup("streetview-key"),
                 pano_cache_db_path=caches.pano_db(),
                 ee_project=self.ee_project,
             )

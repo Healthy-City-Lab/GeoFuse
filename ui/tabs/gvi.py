@@ -455,10 +455,7 @@ def _stored_streetview_key() -> str | None:
     """The Street View key saved with ``geofuse credentials``, if any."""
     from geofuse import credentials
 
-    try:
-        return credentials.get("streetview-key")
-    except credentials.CredentialError:
-        return None
+    return credentials.lookup("streetview-key")
 
 
 def _gvi_resubmit_from_params(

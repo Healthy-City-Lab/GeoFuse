@@ -51,6 +51,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from geofuse.binary_longitudinal import _column_scales
+
 logger = logging.getLogger(__name__)
 
 MIXEDLM_METRICS: frozenset[str] = frozenset(
@@ -329,13 +331,6 @@ class _RescaledFit:
 
     def __getattr__(self, name):
         return getattr(self._result, name)
-
-
-def _column_scales(X: np.ndarray) -> np.ndarray:
-    """Per-column divisors that bring every design column to a peak of one."""
-    scales = np.max(np.abs(X), axis=0)
-    scales[~np.isfinite(scales) | (scales <= 0)] = 1.0
-    return scales
 
 
 def _fit_mixedlm_once(outcome, X, groups, exog_re, *, reml: bool):

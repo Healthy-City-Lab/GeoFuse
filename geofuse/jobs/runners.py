@@ -194,11 +194,7 @@ def run_gvi(
         with results_lock:
             dataset_data["accumulated"].append(res)
 
-    def check_cancel() -> bool:
-        return ctx.is_cancelled()
-
-    def check_pause() -> bool:
-        return bool(getattr(ctx, "is_paused", lambda: False)())
+    check_cancel, check_pause = _gvi_checks(ctx)
 
     # Publish the workload up front so the monitor can show scale / ETA.
     n_points = len(dataset_data["processed"])
@@ -614,11 +610,7 @@ def run_gvi_column(
     max_year_diff = run_args.get("max_year_diff")
     output_paths: list[str] = [job_folder]
 
-    def check_cancel() -> bool:
-        return ctx.is_cancelled()
-
-    def check_pause() -> bool:
-        return bool(getattr(ctx, "is_paused", lambda: False)())
+    check_cancel, check_pause = _gvi_checks(ctx)
 
     # Build every year's sampling grid up front so the monitor can report the
     # true total workload (and the per-year split) before any downloading
@@ -844,6 +836,15 @@ def _ndvi_output_paths(folder: str, output_name: str, options: dict) -> list[str
         if options["write_cluster_tiles"] and os.path.isdir(stem + "_ndvi_tiles"):
             paths.append(stem + "_ndvi_tiles")
     return paths
+
+
+def _gvi_checks(ctx: JobContext) -> tuple[Callable[[], bool], Callable[[], bool]]:
+    """``(cancel check, pause check)`` the GVI engine polls between points."""
+
+    def check_pause() -> bool:
+        return bool(getattr(ctx, "is_paused", lambda: False)())
+
+    return ctx.is_cancelled, check_pause
 
 
 def _pausable_cancel(ctx: JobContext) -> Callable[[], bool]:

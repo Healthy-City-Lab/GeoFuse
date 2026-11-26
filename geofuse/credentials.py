@@ -251,6 +251,14 @@ def get(name: str) -> str | None:
     return _file_read().get(name)
 
 
+def lookup(name: str) -> str | None:
+    """:func:`get`, with ``None`` when no store can be read."""
+    try:
+        return get(name)
+    except CredentialError:
+        return None
+
+
 def put(name: str, value: str) -> str:
     """Store ``value`` (checked by :func:`validate`) under ``name``; returns
     where it went."""
