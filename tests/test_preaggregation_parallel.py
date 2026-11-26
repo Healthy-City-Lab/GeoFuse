@@ -25,7 +25,7 @@ from rasterio.transform import from_origin  # noqa: E402
 from shapely.geometry import Point  # noqa: E402
 
 from geofuse import parallel, preaggregation  # noqa: E402
-from geofuse.fusion import MetricFusionEngine  # noqa: E402
+from geofuse import fusion_helpers as fh  # noqa: E402
 from geofuse.raster_sampling import LazyRasterArray  # noqa: E402
 
 CRS = "EPSG:32617"
@@ -147,12 +147,10 @@ class TestProcessPoolEquivalence(unittest.TestCase):
             veg, terrain, ndvi, xy = build_scenario(tmpdir, lazy_raster=lazy_raster)
             geoms = [Point(x, y) for x, y in xy]
             positions = np.arange(len(xy), dtype=np.int64)
-            engine = MetricFusionEngine.__new__(MetricFusionEngine)
-            engine.cache_dir = tmpdir
 
             ticks = []
             stage_secs = {"vector_agg": 0.0, "raster_agg": 0.0}
-            pooled = engine._aggregate_pixel_channels(
+            pooled = fh.aggregate_pixel_channels(
                 positions,
                 veg_src=veg,
                 terrain_src=terrain,
@@ -167,17 +165,18 @@ class TestProcessPoolEquivalence(unittest.TestCase):
                 max_workers=3,
                 cancel_callback=None,
                 stage_secs=stage_secs,
+                cache_dir=tmpdir,
                 progress_callback=ticks.append,
             )
 
             preps = {
-                "veg": engine._prep_channel_source(veg, "veg", veg.crs, True),
-                "terrain": engine._prep_channel_source(
+                "veg": fh.prep_channel_source(veg, "veg", veg.crs, True),
+                "terrain": fh.prep_channel_source(
                     terrain, "terrain", veg.crs, True
                 ),
-                "ndvi": engine._prep_channel_source(ndvi, "ndvi", veg.crs, True),
+                "ndvi": fh.prep_channel_source(ndvi, "ndvi", veg.crs, True),
             }
-            shared_xy = engine._shared_gvi_geometry(preps["veg"], preps["terrain"])
+            shared_xy = fh.shared_gvi_geometry(preps["veg"], preps["terrain"])
             self.assertIsNotNone(shared_xy)
             in_process = [
                 np.full((len(xy), len(RADII), 6), np.nan, np.float32) for _ in range(3)
@@ -188,7 +187,7 @@ class TestProcessPoolEquivalence(unittest.TestCase):
                 for slot, arr in enumerate(res[2:5]):
                     in_process[slot][lo:hi] = arr
 
-            engine._aggregate_in_threads(
+            fh._aggregate_in_threads(
                 positions,
                 preps=preps,
                 shared_xy=shared_xy,
@@ -228,9 +227,7 @@ class TestProcessPoolEquivalence(unittest.TestCase):
     def test_cancel_abandons_the_build(self):
         with scenario_dir() as tmpdir:
             veg, terrain, ndvi, xy = build_scenario(tmpdir, lazy_raster=False)
-            engine = MetricFusionEngine.__new__(MetricFusionEngine)
-            engine.cache_dir = tmpdir
-            out = engine._aggregate_pixel_channels(
+            out = fh.aggregate_pixel_channels(
                 np.arange(len(xy), dtype=np.int64),
                 veg_src=veg,
                 terrain_src=terrain,
@@ -245,15 +242,14 @@ class TestProcessPoolEquivalence(unittest.TestCase):
                 max_workers=2,
                 cancel_callback=lambda: True,
                 stage_secs={"vector_agg": 0.0, "raster_agg": 0.0},
+                cache_dir=tmpdir,
             )
             self.assertIsNone(out)
 
     def test_scratch_directory_is_removed(self):
         with scenario_dir() as tmpdir:
             veg, terrain, ndvi, xy = build_scenario(tmpdir, lazy_raster=False)
-            engine = MetricFusionEngine.__new__(MetricFusionEngine)
-            engine.cache_dir = tmpdir
-            engine._aggregate_pixel_channels(
+            fh.aggregate_pixel_channels(
                 np.arange(len(xy), dtype=np.int64),
                 veg_src=veg,
                 terrain_src=terrain,
@@ -268,6 +264,7 @@ class TestProcessPoolEquivalence(unittest.TestCase):
                 max_workers=2,
                 cancel_callback=None,
                 stage_secs={"vector_agg": 0.0, "raster_agg": 0.0},
+                cache_dir=tmpdir,
             )
             leftovers = [d for d in os.listdir(tmpdir) if d.startswith("preaggr-")]
             self.assertEqual(leftovers, [])
