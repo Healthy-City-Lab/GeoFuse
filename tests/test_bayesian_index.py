@@ -579,6 +579,14 @@ class TestSingleChannelStudy(unittest.TestCase):
         self.assertTrue(np.isfinite(self.out["ess_min"]))
         self.assertGreater(self.out["ess_min"], 0.0)
 
+    def test_the_sampler_effort_is_reported(self):
+        effort = self.out["sampler"]
+        self.assertGreaterEqual(effort["leapfrog_max"], effort["leapfrog_mean"])
+        self.assertGreaterEqual(effort["leapfrog_mean"], 1.0)
+        self.assertLessEqual(effort["leapfrog_max"], 2**bi.MAX_TREE_DEPTH - 1)
+        self.assertTrue(0.0 <= effort["depth_cap_share"] <= 1.0)
+        self.assertGreater(effort["step_size"], 0.0)
+
     def test_the_only_channel_holds_the_whole_weight(self):
         self.assertAlmostEqual(float(self.out["weight_mean"][0]), 1.0, places=6)
 

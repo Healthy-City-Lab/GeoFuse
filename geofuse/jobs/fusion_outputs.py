@@ -922,6 +922,7 @@ def _write_fusion_outputs(
                     "rhat_max",
                     "ess_min",
                     "divergences",
+                    "sampler",
                     "converged",
                     "holdout_gain",
                     "null_calibration",
@@ -1336,6 +1337,7 @@ def _posterior_summary(params: dict) -> dict:
         "warm_start": post.get("warm_start"),
         "spatial_tuning": g("__spatial_tuning__"),
         "divergences": post.get("divergences"),
+        "sampler": post.get("sampler"),
         "converged": post.get("converged"),
         # The grid axes the posterior estimated rather than the sweep picked.
         "radius_kernel": post.get("radius_kernel"),

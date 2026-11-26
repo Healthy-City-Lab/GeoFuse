@@ -3675,6 +3675,14 @@ class MetricFusionEngine:
             f"(R-hat {post.rhat_max:.3f}, ESS {post.ess_min:.0f}, "
             f"{post.divergences} divergences). Posterior grid: {post.picked}.",
         )
+        effort = post.sampler
+        _log(
+            "INFO",
+            f"Sampler: {effort['leapfrog_mean']:.0f} leapfrog steps per draw "
+            f"(max {effort['leapfrog_max']}, "
+            f"{effort['depth_cap_share']:.0%} at the tree-depth cap), "
+            f"step size {effort['step_size']:.3g}.",
+        )
         if not params["__posterior__"]["converged"]:
             _log(
                 "WARN",
