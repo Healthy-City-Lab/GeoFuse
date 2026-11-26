@@ -28,6 +28,7 @@ from preset_row import finish as finish_presets
 from preset_row import refresh_if_stale, render_preset_row
 from raster_overlay import add_mercator_image_overlay_from_file
 from shapely.geometry import box as shapely_box
+from rasterio.warp import transform as warp_transform
 from streamlit_folium import st_folium
 
 from geofuse.crs_utils import (
@@ -1845,7 +1846,12 @@ def render(output_dir: str) -> None:
                 if tif_path and os.path.exists(tif_path):
                     with rasterio.open(tif_path) as src:
                         try:
-                            r, c = src.index(lon, lat)
+                            # Outputs are planar: look the click up in the
+                            # file's own CRS.
+                            xs, ys = warp_transform(
+                                "EPSG:4326", src.crs or "EPSG:4326", [lon], [lat]
+                            )
+                            r, c = src.index(xs[0], ys[0])
                             window = rasterio.windows.Window(c, r, 1, 1)
                             val = src.read(1, window=window)
                             if val.size > 0:
