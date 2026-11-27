@@ -172,10 +172,11 @@ PAIRED_HEADLINE_KEYS = (
 
 
 #: A warm-started posterior is refitted from a cold start above this R-hat, or
-#: when its smallest effective sample size per draw falls below this share of
-#: its source fit's.
+#: when its smallest effective sample size is below both this share of its
+#: source fit's (per draw) and the floor of ``WARM_ESS_FLOOR`` per chain.
 WARM_RHAT_MAX = 1.01
 WARM_ESS_SHARE = 0.8
+WARM_ESS_FLOOR = 100
 
 #: Which smooth each exposure of a paired CGI-vs-exposure test is scored with
 #: when the exposure model picks the df (see
@@ -3322,8 +3323,8 @@ class MetricFusionEngine:
         pre-fit (:func:`bayesian_index.synergy_warm_start`). Both change only
         the Monte Carlo draws. A warm-started fit whose R-hat exceeds
         :data:`WARM_RHAT_MAX`, or whose smallest effective sample size falls
-        below :data:`WARM_ESS_SHARE` of its source fit's (per draw), is redone
-        from a cold start. ``__posterior__["warm_start"]`` records the source
+        below :data:`WARM_ESS_SHARE` of its source fit's (per draw) and below
+        :data:`WARM_ESS_FLOOR` per chain, is redone from a cold start. ``__posterior__["warm_start"]`` records the source
         (``fit_label`` of the fit it came from, ``linear pre-fit`` or ``none``),
         the warm-up length and any fallback.
         """
@@ -3547,7 +3548,7 @@ class MetricFusionEngine:
         post, grid, grid_kwargs = bayesian_index.grid_posterior(
             Xr, yr, warm_start=start, **posterior_kw
         )
-        fallback = self._warm_fit_fallback(post, start, reference, draws * chains)
+        fallback = self._warm_fit_fallback(post, start, reference, draws, chains)
         if fallback:
             _log(
                 "WARN",
@@ -4096,20 +4097,26 @@ class MetricFusionEngine:
         return None, None, None
 
     @staticmethod
-    def _warm_fit_fallback(post, start, reference, n_draws) -> str | None:
-        """Why a warm-started posterior must be refitted cold, or ``None``."""
+    def _warm_fit_fallback(post, start, reference, draws, chains) -> str | None:
+        """Why a warm-started posterior must be refitted cold, or ``None``.
+
+        The effective sample size counts only below the absolute floor: above
+        it, a fit that mixes a little worse than its source is still usable.
+        """
         if start is None:
             return None
         rhat = float(post.rhat_max)
         if not np.isfinite(rhat) or rhat > WARM_RHAT_MAX:
             return f"R-hat {rhat:.3f} above {WARM_RHAT_MAX}"
         ref = None if reference is None else reference.get("ess_per_draw")
-        if ref and np.isfinite(post.ess_min):
-            per_draw = float(post.ess_min) / max(n_draws, 1)
+        floor = WARM_ESS_FLOOR * chains
+        if ref and np.isfinite(post.ess_min) and post.ess_min < floor:
+            per_draw = float(post.ess_min) / max(draws * chains, 1)
             if per_draw < WARM_ESS_SHARE * ref:
                 return (
-                    f"effective sample size {per_draw:.3f} per draw, below "
-                    f"{WARM_ESS_SHARE:.0%} of its source's {ref:.3f}"
+                    f"effective sample size {post.ess_min:.0f} ({per_draw:.3f} "
+                    f"per draw), below {floor} and {WARM_ESS_SHARE:.0%} of its "
+                    f"source's {ref:.3f} per draw"
                 )
         return None
 

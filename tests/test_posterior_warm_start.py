@@ -24,7 +24,7 @@ import numpy as np
 
 from geofuse import bayesian_index as bi
 from geofuse import settings
-from geofuse.fusion import WARM_ESS_SHARE, WARM_RHAT_MAX, MetricFusionEngine
+from geofuse.fusion import WARM_ESS_FLOOR, WARM_RHAT_MAX, MetricFusionEngine
 from geofuse.jobs import outer_splits
 
 RADII = np.array([200.0, 400.0, 600.0])
@@ -81,17 +81,24 @@ class FallbackTests(unittest.TestCase):
     def check(self, rhat, ess, reference=None, start=True):
         post = types.SimpleNamespace(rhat_max=rhat, ess_min=ess)
         return MetricFusionEngine._warm_fit_fallback(
-            post, {} if start else None, reference, 1000
+            post, {} if start else None, reference, 1000, 4
         )
 
     def test_rules(self):
-        self.assertIsNone(self.check(1.002, 900, {"ess_per_draw": 1.0}))
-        self.assertIn("R-hat", self.check(WARM_RHAT_MAX + 0.01, 900))
-        self.assertIn("R-hat", self.check(float("nan"), 900))
-        low = WARM_ESS_SHARE * 1.0 * 1000 - 1
-        message = self.check(1.0, low, {"ess_per_draw": 1.0})
+        self.assertIsNone(self.check(1.002, 3900, {"ess_per_draw": 1.0}))
+        self.assertIn("R-hat", self.check(WARM_RHAT_MAX + 0.01, 3900))
+        self.assertIn("R-hat", self.check(float("nan"), 3900))
+        floor = WARM_ESS_FLOOR * 4
+        message = self.check(1.0, floor - 1, {"ess_per_draw": 1.0})
         self.assertIn("effective sample size", message)
         self.assertIsNone(self.check(5.0, 1, None, start=False))
+
+    def test_a_relative_drop_above_the_floor_is_kept(self):
+        # 2,486 of 4,000 draws against a source at 1.0 per draw: well below
+        # the share, but above the floor, so the warm fit stands.
+        self.assertIsNone(self.check(1.0, 2486, {"ess_per_draw": 1.0}))
+        # Below the floor but not worse than the source: kept as well.
+        self.assertIsNone(self.check(1.0, 300, {"ess_per_draw": 0.05}))
 
 
 class EngineStartTests(unittest.TestCase):
@@ -143,7 +150,7 @@ class GuardTests(unittest.TestCase):
         first = MetricFusionEngine.fit_bayesian_index(eng, "r2", **kw)
         self.assertEqual(first["__posterior__"]["warm_start"]["source"], "none")
         eng._fit_label = "split 1"
-        eng._warm_fit_fallback = lambda post, start, ref, n: (
+        eng._warm_fit_fallback = lambda post, start, ref, draws, chains: (
             "forced" if start is not None else None
         )
         with mock.patch("geofuse.fusion._log") as log:
