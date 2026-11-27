@@ -139,9 +139,7 @@ spatial cluster, on top of each cluster's level and linear trend (`0`). When
 the largest candidate wins, the log warns and the results record `at_cap`: a
 larger smooth might fit better, so add larger values (and raise the knots) to
 let the criterion decide. Every selection's criterion values are kept in
-`results_summary.json` (see OUTPUTS). With the default list a spatially
-adjusted run can pick a larger smooth than the runs made before the list
-existed; `spatial_adjust_max_df = 10` repeats those runs exactly.
+`results_summary.json` (see OUTPUTS).
 
 | Setting (form label) | Default | What it does |
 | --- | --- | --- |
@@ -158,7 +156,6 @@ existed; `spatial_adjust_max_df = 10` repeats those runs exactly.
 | `spatial_plus_checks` (**Check criteria**) | `[]` | Criteria also run; their rows are marked `check` |
 | `spatial_plus_step1_covariates` (**Exposure step adjusts for the covariates**) | `false` | The published first step removes only the exposure's spatial part; `true` adjusts it for the covariates too |
 | `spatial_adjust_df` (**Spatial df candidates**) | `[0, 1, 2, 3, 4, 6, 8, 11, 15, 20]` | Sizes compared, besides no smooth; a list in a run file, `0, 2, 5` in the form, `--spatial-adjust-df 0 2 5` on the command line |
-| `spatial_adjust_max_df` | unset | Older form of the list: every size from 0 to N. Give one or the other |
 | `spatial_adjust_criterion` (**Spatial df criterion**) | `aic` | `bic` penalises size more, so it picks a smaller or equal smooth |
 | `spatial_adjust_eps_m` (**Cluster gap eps**) | 0 (automatic) | Entities farther apart than this fall into different clusters |
 | `spatial_adjust_neighbours` (**Cluster neighbours**) | 10 | With eps automatic, entities linked through this many nearest neighbours form one cluster |
@@ -171,10 +168,7 @@ existed; `spatial_adjust_max_df = 10` repeats those runs exactly.
 | `residualize_spline_min_unique` (**Distinct values for a spline**) | 7 | A covariate with fewer distinct values (a code, a dummy) enters linearly |
 | `exposure_response_spline_df` (**Exposure-response spline df**) | 4 | Spline size of the exposure-response curve and its linearity test |
 
-`spatial_plus` used to name the basis whose df the exposure model picks. A
-recorded job or run config from before the rename reruns as that basis
-(`geofuse rerun` reproduces it); a new run file that sets `spatial_plus`
-together with `spatial_adjust_df`, `spatial_adjust_max_df`,
+A run file that sets `spatial_plus` together with `spatial_adjust_df`,
 `spatial_adjust_scale_m` or `spatial_paired_smooth` is refused at plan time
 with the spelling to use instead (`basis` with `df_exposure_ic` or
 `fixed_scale`), since those settings do not act on Spatial+.
@@ -325,8 +319,8 @@ without changing what the posterior targets:
 | `outer_posterior_warmup` / `outer_posterior_chains` | unset (as the first) | Warm-up and chains on the later splits only (run file and command line) |
 
 A warm-started fit is checked against the fit it started from: when its
-largest R-hat is above 1.01, or its effective sample size per draw falls below
-80 % of the source's, it is refitted cold with a warning. Every fit records
+largest R-hat is above 1.01, or its effective sample size is below both 80 % of
+the source's (per draw) and 100 per chain, it is refitted cold with a warning. Every fit records
 where it started, its warm-up and any fallback (see OUTPUTS). Turning a warm
 start off gives the earlier draws exactly.
 
@@ -461,10 +455,16 @@ are not exchangeable entities.
 - In a spatially adjusted run the negative-control, comparator and
   specificity tables add a **Spatial smooth** column with the df of the smooth
   each slope adjusts for, and the captions say what was adjusted.
-- **Covariate impact**, **channel collinearity**, **composite maps**,
-  **mixed-effects metrics**, and an index of every file written. **Generate
-  CGI Map**, under the map viewer, is a placeholder for a planned full-area map
-  built from the study's definition; it is not available yet.
+- **Covariate impact**, **channel collinearity**, **composite maps** (when
+  "Write composite map" / `write_composite_map` was on; off by default),
+  **mixed-effects metrics**, and an index of every file written.
+- **Generate CGI Map**, under the map viewer, maps this study's CGI (or a
+  formula file's) over an area of interest as a background job: pick the
+  area, the map resolution (the study's CGI grid by default), the scaling,
+  optional map years, and the NDVI and GVI files (one, or one per year with
+  the year in its name). "Download Missing NDVI and GVI" fetches the files a
+  year lacks. The maps this study made are listed under the button, each with
+  a preview and its coverage (see [CGI maps](#cgi-maps)).
 
 See [OUTPUTS.md](OUTPUTS.md) for the folder layout.
 
@@ -585,6 +585,8 @@ geofuse ndvi city.gpkg --range 2019-05-01:2019-09-30 --cloud-max 20
 geofuse gvi city.gpkg --capture-mode column --year-column year
 geofuse fusion --target cohort.gpkg --outcome cesd --covariate age \
     --ndvi city_ndvi.tif --gvi city_gvi.gpkg
+geofuse cgi-map area.gpkg --study JOB --year 2015 --year 2018 \
+    --ndvi ndvi_2015.tif ndvi_2018.tif --gvi city_gvi.gpkg
 ```
 
 Each submits its jobs and returns. `--foreground` runs them in this terminal
@@ -757,7 +759,81 @@ geofuse config set limits.job_threads 8      # BLAS threads of each fusion job
 geofuse results JOB                         # held-out score, direction, spatial adjustment, each channel alone, specificity, splits, null calibration, weights, radii
 geofuse results output_results/fusion/<run>/    # any run, dashboard runs included
 geofuse export JOB -o cgi.csv               # the per-entity CGI table (.gpkg, .csv or .geojson)
-geofuse cgi-map JOB area.gpkg               # planned full-area CGI map; exits 2, not available yet
+```
+
+### CGI maps
+
+A CGI map applies a finished study's formula (or one written by hand) to a grid
+over an area of interest, so the index can be mapped where no target sits:
+
+```bash
+geofuse cgi-map area.gpkg --study JOB --ndvi ndvi.tif --gvi gvi.gpkg
+geofuse cgi-map area.gpkg --study output_results/fusion/<run>/ --outcome cesd ...
+geofuse cgi-map area.gpkg --formula formula.toml --map-resolution-m 25 ...
+geofuse cgi-map area.gpkg --study JOB --year 2015 --year 2018 --download
+```
+
+- **Grid.** Square cells of `map_resolution_m` (the study's CGI grid by
+  default), anchored at the origin of a planar CRS chosen for the area. Only
+  cells whose centre lies inside the area are computed.
+- **Values.** Each channel is reduced over a disc around every cell centre at
+  the formula's radius and statistic, by the pre-aggregation the study itself
+  ran (worker processes, the same rounding), so a cell holds the values the
+  study would score there; the formula then combines them with its weights.
+- **Years.** With years, each year gets its own map from its own NDVI and GVI
+  files: one file for every year, files matched to years by name, or a
+  `{year = file}` table. With `download = true` (`--download`), a year
+  without a file gets one, over the area grown by the formula's radius: NDVI
+  over the season months (`ndvi_season_start_month`..`ndvi_season_end_month`)
+  at `ndvi_resolution_m` under `ndvi_cloud_max`, and GVI sampled every
+  `gvi_grid_m` metres from captures within `gvi_max_year_difference` years.
+  The GVI comes from the scraper, or from the Street View API with
+  `gvi_download_mode = "api"` and a key stored with `geofuse credentials set
+  streetview-key` (the panel also takes one typed in).
+- **Scaling.** `scaling = "study"` (default) scales as the study's own map
+  did, `"raw"` writes the formula's values, `"minmax"` rescales to [0, 1] over
+  the map's cells.
+- **Coverage.** The sidecar and the log report, per channel, the share of
+  cells with data within its radius, the share of the area grown by the NDVI
+  radius inside the NDVI raster, and the street-view samples within reach;
+  anything under 95 % is a warning.
+
+A formula file names a registered formula and its parameters:
+
+```toml
+formula = "weighted_average_gvi"   # or synergy_gm_gvi, weighted_average, synergy_gm
+grid_spacing_m = 50                # optional: the default map resolution
+whole_grid_scaling = false         # optional: what scaling "study" means
+
+[parameters]
+ndvi_radius = 200
+ndvi_stat = "mean"                 # mean, median or percentile
+gvi_radius = 300
+gvi_stat = "percentile"
+gvi_percentile = 75                # 10, 25, 50, 75 or 90
+ndvi_weight = 60
+gvi_weight = 40
+```
+
+`geofuse config template cgi_map -o map.toml` writes a commented run file for
+one. In a run file the step is `[[cgi_map]]` with `area`, `study` (and `outcome`)
+or `formula` (a file or an inline table), optional `years`, and `ndvi` / `gvi`
+as a fusion step takes them, references to `[[ndvi]]` / `[[gvi]]` steps
+included. `study = "@fusion.STEP"` maps a `[[fusion]]` step of the same file:
+the map waits for it and, when it starts, reads the newest finished run of
+that step in its output folder (a multi-outcome step needs `outcome`).
+
+```toml
+[[fusion]]
+name = "cohort"
+# ...
+[[cgi_map]]
+name = "city"
+area = "data/city.gpkg"
+study = "@fusion.cohort"
+years = [2015, 2018]
+download = true
+gvi_grid_m = 25
 ```
 
 ### Presets, caches and credentials

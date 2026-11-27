@@ -441,7 +441,7 @@ def build_block_basis(
     knots_max: int = DEFAULT_KNOTS_MAX,
     scale_m: float | None = None,
     min_component: int | None = None,
-    components: "tuple | None" = None,
+    components: tuple | None = None,
 ) -> SpatialBasis:
     """Assemble the per-component block-diagonal spatial basis for ``xy``.
 

@@ -16,7 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from geofuse import settings as _settings
-from geofuse.cli.commands import _note, _shown_state
+from geofuse.cli.commands import _note
 from geofuse.jobs.sources import list_outputs
 from geofuse.jobs.state import ACTIVE, TERMINAL, Job, StateDir, parse_iso
 
@@ -90,7 +90,7 @@ def _matches(job: Job, text: str) -> bool:
     if not text:
         return True
     fields = (job.id, job.name, job.spec.get("kind"), job.spec.get("step"))
-    haystack = " ".join(map(str, (*fields, _shown_state(job)))).lower()
+    haystack = " ".join(map(str, (*fields, job.shown_state))).lower()
     return text.lower() in haystack
 
 
@@ -131,7 +131,7 @@ def _render_buttons(source, job: Job) -> None:
     remote = getattr(source, "kind", "local") == "remote"
     cols = st.columns(3, gap="small")
     if job.state in ACTIVE:
-        if job.status.get("paused"):
+        if job.paused:
             if cols[0].button(
                 "Resume",
                 key="job_resume",
@@ -174,7 +174,7 @@ def _render_buttons(source, job: Job) -> None:
         if remote:
             paths = [str(p) for p in source.fetched(job.id)]
         else:
-            paths = [f["path"] for f in list_outputs(job.status.get("outputs") or [])]
+            paths = [f["path"] for f in list_outputs(job.output_paths)]
         bundle = _bundle(paths)
         if cols[2].button(
             "Load results",
@@ -199,14 +199,14 @@ def _render_outputs(source, job: Job) -> None:
     remote = getattr(source, "kind", "local") == "remote"
     if remote:
         fetched = source.fetched(job.id)
-        listed = job.status.get("outputs") or []
+        listed = job.output_paths
         st.markdown(f"**Outputs** · {len(listed)} recorded on the remote machine")
         if fetched:
             st.caption(f"Fetched to `{fetched[0].parent}`")
             for path in fetched[:50]:
                 st.text(str(path))
         return
-    files = list_outputs(job.status.get("outputs") or [])
+    files = list_outputs(job.output_paths)
     st.markdown(f"**Outputs** · {len(files)} file(s)")
     if not files:
         planned = job.spec.get("output_dir")
@@ -226,10 +226,10 @@ def _render_job(name: str, source, job: Job) -> None:
         st.caption(
             f"{spec.get('kind')} · step {spec.get('step')} · run {spec.get('run_id')}"
         )
-        shown = _shown_state(job)
-        progress = float(status.get("progress") or 0)
+        shown = job.shown_state
+        progress = job.progress
         if job.state in ACTIVE:
-            text = status.get("text") or shown
+            text = job.status_text or shown
             st.progress(min(max(progress, 0.0), 1.0), text=f"{shown} · {text}")
         else:
             st.markdown(f"Status: **{shown}**")
@@ -244,8 +244,8 @@ def _render_job(name: str, source, job: Job) -> None:
         ]
         if times:
             st.caption(" · ".join(times))
-        if status.get("error") and job.state in TERMINAL:
-            st.error(str(status["error"]).splitlines()[0])
+        if job.error and job.state in TERMINAL:
+            st.error(str(job.error).splitlines()[0])
             if status.get("error_detail"):
                 with st.expander("Error trace"):
                     st.code(status["error_detail"], language=None)
@@ -315,8 +315,8 @@ def _render_jobs() -> None:
                 "ID": j.id,
                 "Kind": str(j.spec.get("kind", "")),
                 "Name": j.name,
-                "Status": _shown_state(j),
-                "Progress": float(j.status.get("progress") or 0),
+                "Status": j.shown_state,
+                "Progress": j.progress,
                 "Step": str(j.spec.get("step", "")),
                 "Note": _note(j),
             }
@@ -341,7 +341,7 @@ def _render_jobs() -> None:
         "Job",
         list(by_id),
         key="job_selected",
-        format_func=lambda i: f"{by_id[i].name} · {i} · {_shown_state(by_id[i])}",
+        format_func=lambda i: f"{by_id[i].name} · {i} · {by_id[i].shown_state}",
     )
     _render_job(name, source, by_id[st.session_state["job_selected"]])
 

@@ -12,6 +12,7 @@ engine, and keeps the class to the methods that genuinely need its state.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from typing import Any
 
 import geopandas as gpd
@@ -19,7 +20,7 @@ import numpy as np
 import pandas as pd
 import rasterio
 
-from . import metric_intake, parallel
+from . import metric_intake, metric_sampling, parallel, preaggregation
 from .crs_utils import (
     normalize_geographic_gdf_to_wgs84,
     select_grid_crs_with_warning,
@@ -372,3 +373,315 @@ def fusion_param_key(channel_mode: str, weights: dict) -> tuple:
         sorted((str(k), v) for k, v in weights.items() if not str(k).startswith("__"))
     )
     return (channel_mode, items)
+
+
+# ────────────────────────────────────────────────────────────────────
+# Per-pixel channel statistics (pre-aggregation and CGI maps)
+# ────────────────────────────────────────────────────────────────────
+
+
+def prep_channel_source(
+    src: Any, channel: str, utm_crs: Any, all_points: bool
+) -> tuple:
+    """Normalise one channel's metric into the form both run paths consume.
+
+    Returns one of:
+
+    * ``("raster", array_or_lazy, transform, raster_crs)``
+    * ``("point", xy, values)`` — coordinates and values in ``utm_crs``
+    * ``("geom", gdf, value_column, cell_buffer_m)``
+
+    The point form stops short of the ``BallTree``: the in-process path
+    builds one here, while the pool publishes the coordinates and lets each
+    worker build its own, so no tree ever crosses the pickle channel.
+    """
+    if isinstance(src, dict):  # raster source
+        return ("raster", src["data"], src["transform"], src["crs"])
+    col = metric_sampling.vector_metric_column(src, channel)
+    metric = src.to_crs(utm_crs)
+    metric = metric[metric[col].notna()]
+    if not all_points:
+        metric = metric.reset_index(drop=True)
+        return (
+            "geom",
+            metric,
+            col,
+            preaggregation.metric_cell_buffer_m(metric),
+        )
+    if len(metric) == 0:
+        raise ValueError(f"pre-aggregation: metric column '{col}' is all-NaN")
+    xy = np.column_stack(
+        [metric.geometry.x.to_numpy(), metric.geometry.y.to_numpy()]
+    ).astype(np.float64)
+    return ("point", xy, metric[col].to_numpy(dtype=np.float32))
+
+
+def shared_gvi_geometry(veg_prep: tuple, ter_prep: tuple) -> np.ndarray | None:
+    """The coordinates veg and terrain share, or ``None`` if they differ.
+
+    ``veg`` and ``terrain`` are usually two attribute columns of the same
+    GVI point layer, so their geometry — and the radius query over it — is
+    identical and one query can serve both.
+    """
+    if veg_prep[0] != "point" or ter_prep[0] != "point":
+        return None
+    veg_xy, ter_xy = veg_prep[1], ter_prep[1]
+    if len(veg_xy) == 0 or not np.array_equal(veg_xy, ter_xy):
+        return None
+    return veg_xy
+
+
+def aggregate_pixel_channels(
+    positions: np.ndarray,
+    *,
+    veg_src: Any,
+    terrain_src: Any,
+    ndvi_src: Any,
+    shared_gvi: bool,
+    gvi_radii: tuple[int, ...],
+    ndvi_radii: tuple[int, ...],
+    utm_crs: Any,
+    all_points: bool,
+    point_xy_utm: np.ndarray,
+    entity_geoms_utm: list,
+    max_workers: int | None,
+    cancel_callback: Callable[[], bool] | None,
+    stage_secs: dict[str, float],
+    progress_callback: Callable[[int], None] | None = None,
+    cache_dir: str | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Compute veg / terrain / ndvi stats for the pixels at ``positions``.
+
+    ``positions`` index into ``point_xy_utm`` / ``entity_geoms_utm``. Each
+    channel samples through a raster disc or its own point/geometry tree,
+    whichever its source is. When ``shared_gvi`` and veg + terrain are two
+    point layers with identical geometry, one ``BallTree`` and one radius
+    query serve both. Returns the three ``[n_positions, n_radii, n_stats]``
+    arrays, or ``None`` if cancelled.
+
+    The batches run in worker **processes** whenever the entities are points
+    — which is every gridded target, so every per-pixel CGI run. The work is
+    a long chain of small numpy calls per entity and therefore GIL-bound, so
+    threads leave the machine idle where processes do not (measurements in
+    :mod:`geofuse.parallel`). Entity geometry that is not points keeps the
+    in-process path, since its channels are backed by spatial indexes that
+    would have to be pickled rather than rebuilt.
+
+    ``progress_callback`` receives the running count of finished entities;
+    ``cache_dir`` holds the pool's scratch files (the system temp folder
+    when ``None``).
+    The pool size actually used is recorded as ``stage_secs["workers"]`` for
+    the caller's parallel-efficiency log.
+    """
+    n = len(positions)
+    nstats = len(preaggregation.STAT_COLUMNS)
+    veg_out = np.full((n, len(gvi_radii), nstats), np.nan, dtype=np.float32)
+    ter_out = np.full((n, len(gvi_radii), nstats), np.nan, dtype=np.float32)
+    gvi_out = np.full((n, len(gvi_radii), nstats), np.nan, dtype=np.float32)
+    ndvi_out = np.full((n, len(ndvi_radii), nstats), np.nan, dtype=np.float32)
+    if n == 0:
+        return veg_out, ter_out, ndvi_out, gvi_out
+
+    preps = {
+        "veg": prep_channel_source(veg_src, "veg", utm_crs, all_points),
+        "terrain": prep_channel_source(terrain_src, "terrain", utm_crs, all_points),
+        "ndvi": prep_channel_source(ndvi_src, "ndvi", utm_crs, all_points),
+    }
+    shared_xy = (
+        shared_gvi_geometry(preps["veg"], preps["terrain"])
+        if shared_gvi and all_points
+        else None
+    )
+
+    # Raster and geometry channels poll per entity and are the slow path, so
+    # keep batches small unless every channel is a point layer.
+    pure_points = shared_xy is not None and preps["ndvi"][0] == "point"
+    batch_size = 1024 if pure_points else 128
+    bounds = list(range(0, n, batch_size)) + [n]
+    batches = [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
+
+    done_entities = 0
+
+    def _store(res) -> None:
+        nonlocal done_entities
+        lo, hi, veg_b, ter_b, ndvi_b, gvi_b, vsec, rsec = res
+        veg_out[lo:hi] = veg_b
+        ter_out[lo:hi] = ter_b
+        ndvi_out[lo:hi] = ndvi_b
+        # ``None`` when the components came from separate source layers,
+        # where an exact merged channel cannot be formed.
+        gvi_out[lo:hi] = (veg_b + ter_b) if gvi_b is None else gvi_b
+        stage_secs["vector_agg"] += vsec
+        stage_secs["raster_agg"] += rsec
+        done_entities += hi - lo
+        if progress_callback is not None:
+            progress_callback(done_entities)
+
+    if all_points:
+        workers = parallel.process_worker_count(len(batches), cap=max_workers)
+        stage_secs["workers"] = float(workers)
+        finished = _aggregate_in_processes(
+            positions,
+            preps=preps,
+            shared_xy=shared_xy,
+            gvi_radii=gvi_radii,
+            ndvi_radii=ndvi_radii,
+            utm_crs=utm_crs,
+            point_xy_utm=point_xy_utm,
+            batches=batches,
+            workers=workers,
+            cancel_callback=cancel_callback,
+            on_result=_store,
+            cache_dir=cache_dir,
+        )
+    else:
+        workers = parallel.workers_for(len(batches), cap=max_workers)
+        stage_secs["workers"] = float(workers)
+        finished = _aggregate_in_threads(
+            positions,
+            preps=preps,
+            shared_xy=shared_xy,
+            gvi_radii=gvi_radii,
+            ndvi_radii=ndvi_radii,
+            utm_crs=utm_crs,
+            point_xy_utm=point_xy_utm,
+            entity_geoms_utm=entity_geoms_utm,
+            batches=batches,
+            workers=workers,
+            cancel_callback=cancel_callback,
+            on_result=_store,
+        )
+    if not finished:
+        return None
+    return veg_out, ter_out, ndvi_out, gvi_out
+
+
+def _aggregate_in_threads(
+    positions: np.ndarray,
+    *,
+    preps: dict,
+    shared_xy: np.ndarray | None,
+    gvi_radii: tuple[int, ...],
+    ndvi_radii: tuple[int, ...],
+    utm_crs: Any,
+    point_xy_utm: np.ndarray,
+    entity_geoms_utm: list,
+    batches: list,
+    workers: int,
+    cancel_callback: Callable[[], bool] | None,
+    on_result: Callable[[Any], None],
+) -> bool:
+    """Run the batches in this process. ``False`` if cancelled."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    state = resolved_state(
+        preps,
+        shared_xy,
+        gvi_radii=gvi_radii,
+        ndvi_radii=ndvi_radii,
+        utm_crs=utm_crs,
+    )
+
+    def _compute(lo: int, hi: int):
+        bpos = positions[lo:hi]
+        xy = point_xy_utm[bpos] if len(point_xy_utm) else None
+        geoms = [entity_geoms_utm[i] for i in bpos]
+        veg_b, ter_b, ndvi_b, gvi_b, vsec, rsec = preaggregation.aggregate_entity_batch(
+            state, point_xy=xy, geoms=geoms
+        )
+        return lo, hi, veg_b, ter_b, ndvi_b, gvi_b, vsec, rsec
+
+    if workers <= 1:
+        for lo, hi in batches:
+            if cancel_callback is not None and cancel_callback():
+                return False
+            on_result(_compute(lo, hi))
+        return True
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        it = iter(batches)
+        in_flight = {
+            ex.submit(_compute, *b)
+            for b in (next(it, None) for _ in range(min(2 * workers, len(batches))))
+            if b is not None
+        }
+        while in_flight:
+            if cancel_callback is not None and cancel_callback():
+                for fut in in_flight:
+                    fut.cancel()
+                return False
+            done, in_flight = wait(in_flight, timeout=0.5, return_when=FIRST_COMPLETED)
+            for fut in done:
+                on_result(fut.result())
+                nb = next(it, None)
+                if nb is not None:
+                    in_flight.add(ex.submit(_compute, *nb))
+    return True
+
+
+def _aggregate_in_processes(
+    positions: np.ndarray,
+    *,
+    preps: dict,
+    shared_xy: np.ndarray | None,
+    gvi_radii: tuple[int, ...],
+    ndvi_radii: tuple[int, ...],
+    utm_crs: Any,
+    point_xy_utm: np.ndarray,
+    batches: list,
+    workers: int,
+    cancel_callback: Callable[[], bool] | None,
+    on_result: Callable[[Any], None],
+    cache_dir: str | None = None,
+) -> bool:
+    """Run the batches across worker processes. ``False`` if cancelled.
+
+    Publishes every bulk array once into a scratch directory that the
+    workers memory-map, so widening the pool costs no extra transfer and no
+    extra copy of the metric in RAM. Falls back to the in-process path if a
+    channel cannot be described to a worker.
+    """
+    import shutil
+    import tempfile
+
+    share_dir = tempfile.mkdtemp(prefix="preaggr-", dir=cache_dir)
+    try:
+        spec = pool_spec(
+            positions,
+            preps=preps,
+            shared_xy=shared_xy,
+            gvi_radii=gvi_radii,
+            ndvi_radii=ndvi_radii,
+            utm_crs=utm_crs,
+            point_xy_utm=point_xy_utm,
+            share_dir=share_dir,
+        )
+        # Say which limit set the width, so a pool that is narrower than the
+        # machine reads as a deliberate choice rather than a mystery.
+        by_memory = parallel.memory_worker_cap()
+        headroom = parallel.available_memory_bytes()
+        limit = "cores"
+        if by_memory is not None and by_memory <= workers:
+            limit = f"free memory ({headroom / 2**30:.1f} GB)"
+        elif workers >= len(batches):
+            limit = "batches available"
+        logger(
+            "INFO",
+            f"    aggregating {len(positions):,} pixel(s) across "
+            f"{workers} worker process(es) — limited by {limit}.",
+        )
+        return parallel.map_batches(
+            preaggregation.worker_aggregate,
+            batches,
+            workers=workers,
+            initializer=preaggregation.worker_init,
+            initargs=(spec,),
+            on_result=on_result,
+            cancel_check=cancel_callback,
+        )
+    finally:
+        # A single-worker pool runs the initializer here rather than in a
+        # child, so the scratch files stay mapped into *this* process until
+        # that state is dropped — and Windows will not delete a mapped file.
+        preaggregation.worker_release()
+        shutil.rmtree(share_dir, ignore_errors=True)

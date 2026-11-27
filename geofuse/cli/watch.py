@@ -27,7 +27,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Header, Input, RichLog, Static
 
 from geofuse import settings as _settings
-from geofuse.cli.commands import _fmt_progress, _note, _shown_state
+from geofuse.cli.commands import _fmt_progress, _note
 from geofuse.jobs.sources import JobSource, LocalSource  # noqa: F401
 from geofuse.jobs.state import ACTIVE, TERMINAL, Job, parse_iso
 
@@ -67,7 +67,7 @@ def _duration(seconds: float) -> str:
 
 def eta(job: Job, now: float | None = None) -> str:
     """Time left, from the progress so far; blank until there is some."""
-    progress = float(job.status.get("progress") or 0)
+    progress = job.progress
     started = parse_iso(job.status.get("started_at"))
     if job.state != "running" or started is None or not 0.02 <= progress < 1:
         return ""
@@ -76,7 +76,7 @@ def eta(job: Job, now: float | None = None) -> str:
 
 
 def row_cells(job: Job) -> tuple:
-    shown = _shown_state(job)
+    shown = job.shown_state
     return (
         job.id,
         str(job.spec.get("kind", "")),
@@ -98,12 +98,12 @@ def details(job: Job) -> Text:
         f"{spec.get('kind')} · step {spec.get('step')} · run {spec.get('run_id')}\n",
         style="dim",
     )
-    shown = _shown_state(job)
+    shown = job.shown_state
     out.append(shown, style=_STATE_STYLES.get(shown, ""))
     progress = _fmt_progress(job).strip()
     out.append(f" {progress}" if progress else "")
-    if st.get("text") and job.state in ACTIVE:
-        out.append(f" · {st['text']}")
+    if job.status_text and job.state in ACTIVE:
+        out.append(f" · {job.status_text}")
     out.append("\n")
     times = []
     for label, key in (
@@ -116,8 +116,8 @@ def details(job: Job) -> Text:
             times.append(f"{label} {time.strftime('%H:%M:%S', time.localtime(stamp))}")
     if times:
         out.append(" · ".join(times) + "\n", style="dim")
-    if st.get("error") and job.state in TERMINAL:
-        out.append(f"\n{st['error']}\n", style="red")
+    if job.error and job.state in TERMINAL:
+        out.append(f"\n{job.error}\n", style="red")
 
     stages = (st.get("stage_ledger") or {}).get("stages") or []
     if stages:
@@ -144,7 +144,7 @@ def details(job: Job) -> Text:
     if not changed:
         out.append(" all defaults\n", style="dim")
 
-    outputs = st.get("outputs") or []
+    outputs = job.output_paths
     out.append("\nOutputs\n", style="bold")
     for path in outputs:
         out.append(f" {path}\n")
@@ -258,7 +258,7 @@ class WatchApp(App):
             return False
         if self.filter_text:
             fields = (job.id, job.name, job.spec.get("kind"), job.spec.get("step"))
-            haystack = " ".join(map(str, (*fields, _shown_state(job)))).lower()
+            haystack = " ".join(map(str, (*fields, job.shown_state))).lower()
             return self.filter_text.lower() in haystack
         return True
 

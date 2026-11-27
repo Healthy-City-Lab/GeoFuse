@@ -276,10 +276,62 @@ class ExportTests(_Case):
 
 
 class CgiMapTests(_Case):
-    def test_it_says_it_is_not_available_yet(self):
-        code, out = self.geofuse("cgi-map", self.artifacts, "area.gpkg")
-        self.assertEqual(code, 2)
-        self.assertIn("not available yet", out)
+    def setUp(self):
+        super().setUp()
+        from shapely.geometry import box
+
+        self.area = os.path.join(self.dir, "area.gpkg")
+        gpd.GeoDataFrame(
+            geometry=[box(-114.1, 51.0, -114.09, 51.01)], crs="EPSG:4326"
+        ).to_file(self.area)
+        self.inputs = []
+        for name in ("ndvi_2015.tif", "ndvi_2018.tif", "gvi.gpkg"):
+            path = os.path.join(self.dir, name)
+            open(path, "w").close()
+            self.inputs.append(path)
+        self.formula = os.path.join(self.dir, "formula.toml")
+        with open(self.formula, "w", encoding="utf-8") as f:
+            f.write(
+                'formula = "weighted_average_gvi"\n[parameters]\n'
+                "ndvi_radius = 200\ngvi_radius = 100\n"
+                "ndvi_weight = 60\ngvi_weight = 40\n"
+            )
+
+    def test_a_study_without_its_grid_spacing_needs_a_resolution(self):
+        code, out = self.geofuse(
+            "cgi-map",
+            self.area,
+            "--study",
+            self.artifacts,
+            "--ndvi",
+            self.inputs[0],
+            "--gvi",
+            self.inputs[2],
+            "--plan",
+        )
+        self.assertEqual(code, 2, out)
+        self.assertIn("map_resolution_m", out)
+
+    def test_a_formula_plans_one_map_per_year(self):
+        code, out = self.geofuse(
+            "cgi-map",
+            self.area,
+            "--formula",
+            self.formula,
+            "--year",
+            "2015",
+            "--year",
+            "2018",
+            "--ndvi",
+            *self.inputs[:2],
+            "--gvi",
+            self.inputs[2],
+            "--map-resolution-m",
+            "50",
+            "--plan",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("cgi_map", out)
 
 
 if __name__ == "__main__":

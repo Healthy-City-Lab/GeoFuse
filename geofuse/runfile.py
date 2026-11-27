@@ -1,7 +1,7 @@
 """Run files: what the command line runs, written in TOML (or JSON).
 
-A run file lists steps — NDVI downloads, GVI runs and fusion fits — each with
-its inputs and settings::
+A run file lists steps — NDVI downloads, GVI runs, fusion fits and CGI maps —
+each with its inputs and settings::
 
     format = "geofuse-run"
     version = 1
@@ -23,6 +23,15 @@ its inputs and settings::
     mode = "year-aware"
     date_column = "interview_date"
     ndvi = "@ndvi.city"              # the output of the step above
+
+    [[cgi_map]]
+    name = "city"
+    area = "data/city.gpkg"
+    study = "results/fusion/20261126T101500__ab12cd34"   # or formula = "f.toml"
+    years = [2015, 2018]
+    ndvi = {2015 = "ndvi_2015.tif", 2018 = "ndvi_2018.tif"}
+    gvi = "@gvi.city"
+    map_resolution_m = 50
 
 An NDVI step may give ``chains`` (aggregation chains, in place of the
 temporal statistics, for every date mode it uses); a reference then names
@@ -54,14 +63,14 @@ from . import settings as _settings
 
 FORMAT = "geofuse-run"
 VERSION = 1
-ENGINES = ("ndvi", "gvi", "fusion")
+ENGINES = ("ndvi", "gvi", "fusion", "cgi_map")
 FUSION_MODES = ("cross-sectional", "year-aware", "longitudinal")
 ASSIGN_BY = ("year", "wave")
 CHANNEL_INPUTS = ("ndvi", "gvi")
 
 _STEP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _REFERENCE = re.compile(
-    r"^@(?P<engine>ndvi|gvi)\.(?P<step>[A-Za-z0-9][A-Za-z0-9_-]*)"
+    r"^@(?P<engine>ndvi|gvi|fusion)\.(?P<step>[A-Za-z0-9][A-Za-z0-9_-]*)"
     r"(?:\[(?P<statistic>[A-Za-z0-9_]+)\])?$"
 )
 
@@ -101,6 +110,8 @@ INPUTS: dict[str, tuple[str, ...]] = {
         "ndvi",
         "gvi",
     ),
+    "cgi_map": _COMMON_INPUTS
+    + ("area", "study", "outcome", "formula", "years", "ndvi", "gvi"),
 }
 _WAVE_KEYS = ("file", "label", "entity_column", "date_column")
 
@@ -308,7 +319,9 @@ def from_document(
     if dupes:
         raise RunFileError(f"Step names must be unique per engine; repeated: {dupes}.")
     if not steps:
-        raise RunFileError("The run file has no [[ndvi]], [[gvi]] or [[fusion]] step.")
+        raise RunFileError(
+            "The run file has no [[ndvi]], [[gvi]], [[fusion]] or [[cgi_map]] step."
+        )
     _link(steps)
     return RunFile(
         name=run_name, output_dir=output_dir, base_dir=str(base), steps=_order(steps)
@@ -461,7 +474,12 @@ def _resolve_step(
         if raw.get("output_dir")
         else run_output
     )
-    checker = {"ndvi": _ndvi_inputs, "gvi": _gvi_inputs, "fusion": _fusion_inputs}
+    checker = {
+        "ndvi": _ndvi_inputs,
+        "gvi": _gvi_inputs,
+        "fusion": _fusion_inputs,
+        "cgi_map": _cgi_map_inputs,
+    }
     try:
         inputs = checker[engine](raw, settings, base)
     except RunFileError as exc:
@@ -569,14 +587,14 @@ def _gvi_inputs(raw: dict, settings: dict, base: Path) -> dict:
 
 
 def parse_reference(value: Any) -> Reference | None:
-    """The :class:`Reference` a channel source names, or ``None``."""
+    """The :class:`Reference` a channel source or a study names, or ``None``."""
     if not isinstance(value, str) or not value.startswith("@"):
         return None
     m = _REFERENCE.match(value)
     if not m:
         raise RunFileError(
             f"{value!r} is not a step reference; write @ndvi.STEP, "
-            "@ndvi.STEP[statistic or chain] or @gvi.STEP."
+            "@ndvi.STEP[statistic or chain], @gvi.STEP or @fusion.STEP."
         )
     stat = m.group("statistic")
     if stat is not None and m.group("engine") != "ndvi":
@@ -718,6 +736,44 @@ def _fusion_inputs(raw: dict, settings: dict, base: Path) -> dict:
     return out
 
 
+def _cgi_map_inputs(raw: dict, settings: dict, base: Path) -> dict:
+    out: dict[str, Any] = {"area": _path(raw.get("area"), base, "area")}
+    study, formula = raw.get("study"), raw.get("formula")
+    if (study is None) == (formula is None):
+        raise RunFileError("Give exactly one of 'study' (a fusion run) or 'formula'.")
+    ref = parse_reference(study)
+    if ref is not None and ref.engine != "fusion":
+        raise RunFileError(f"'study' must reference a [[fusion]] step, not {ref}.")
+    out["study"] = ref or (None if study is None else _path(study, base, "study"))
+    if formula is None or isinstance(formula, dict):
+        out["formula"] = formula
+    else:
+        out["formula"] = _path(formula, base, "formula")
+    outcome = raw.get("outcome")
+    if outcome is not None and (not isinstance(outcome, str) or study is None):
+        raise RunFileError("'outcome' names one outcome of the 'study'.")
+    out["outcome"] = outcome
+    years = raw.get("years") or []
+    if not isinstance(years, list) or not all(
+        isinstance(y, int | str) and str(y).isdigit() for y in years
+    ):
+        raise RunFileError(f"'years' must be a list of years, not {years!r}.")
+    out["years"] = [str(y) for y in years]
+    for key in CHANNEL_INPUTS:
+        if key in raw:
+            out[key] = _channel_source(raw[key], key, base)
+            if not out["years"] and isinstance(out[key], list | dict):
+                raise RunFileError(f"Per-year '{key}' files need 'years'.")
+        elif settings["download"] and out["years"]:
+            out[key] = None
+        else:
+            raise RunFileError(
+                f"'{key}' is required: a file, a {{year = file}} table, a step "
+                "reference, or download = true with 'years'."
+            )
+    return out
+
+
 # ────────────────────────────────────────────────────────────────────
 # Dependencies
 # ────────────────────────────────────────────────────────────────────
@@ -727,7 +783,9 @@ def _link(steps: list[Step]) -> None:
     by_key = {s.key: s for s in steps}
     for s in steps:
         refs = [
-            v for k in CHANNEL_INPUTS if isinstance(v := s.inputs.get(k), Reference)
+            v
+            for k in (*CHANNEL_INPUTS, "study")
+            if isinstance(v := s.inputs.get(k), Reference)
         ]
         for ref in refs:
             if ref.key not in by_key:

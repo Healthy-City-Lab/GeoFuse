@@ -1236,6 +1236,9 @@ class IndexPosterior:
     rhat_max: float
     ess_min: float
     divergences: int
+    # Sampler effort over the draws: leapfrog steps per draw (mean, max), the
+    # share of draws that hit NUTS's tree-depth cap, the adapted step size.
+    sampler: dict | None = None
     sigma: np.ndarray | None = None  # (draws,)
     radius_weights: np.ndarray | None = None  # (draws, nC, nR)
     peak_radius: np.ndarray | None = None  # (draws, nC), metres
@@ -1396,6 +1399,7 @@ class IndexPosterior:
             "rhat_max": self.rhat_max,
             "ess_min": self.ess_min,
             "divergences": self.divergences,
+            "sampler": self.sampler,
             "converged": bool(
                 np.isfinite(self.rhat_max) and self.rhat_max <= RHAT_CONVERGED
             ),
@@ -1936,9 +1940,29 @@ def fit(
         jax.random.PRNGKey(seed),
         None if sufficient else jnp.asarray(E),
         None if sufficient else jnp.asarray(y),
-        extra_fields=("diverging",),
+        extra_fields=("diverging", "num_steps"),
     )
     return mcmc
+
+
+#: NUTS's default tree depth: a draw that took ``2**depth - 1`` leapfrog
+#: steps stopped at the cap rather than at a U-turn.
+MAX_TREE_DEPTH = 10
+
+
+def sampler_effort(mcmc) -> dict:
+    """How hard a fitted :func:`fit` worked per draw: ``leapfrog_mean`` and
+    ``leapfrog_max`` (gradient evaluations per draw), ``depth_cap_share``
+    (draws that hit the tree-depth cap) and ``step_size`` (median over
+    chains)."""
+    steps = np.asarray(mcmc.get_extra_fields()["num_steps"], dtype=np.float64)
+    step = np.asarray(mcmc.last_state.adapt_state.step_size, dtype=np.float64)
+    return {
+        "leapfrog_mean": float(steps.mean()),
+        "leapfrog_max": int(steps.max()),
+        "depth_cap_share": float((steps >= 2**MAX_TREE_DEPTH - 1).mean()),
+        "step_size": float(np.median(step)),
+    }
 
 
 def posterior_from(
@@ -1997,6 +2021,7 @@ def posterior_from(
         rhat_max=rhat,
         ess_min=ess,
         divergences=int(np.sum(mcmc.get_extra_fields()["diverging"])),
+        sampler=sampler_effort(mcmc),
         # The residual SD a partial R² divides by includes the entity intercept.
         sigma=(
             np.sqrt(np.asarray(s["sigma"]) ** 2 + np.asarray(s["sigma_u"]) ** 2)

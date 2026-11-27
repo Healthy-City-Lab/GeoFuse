@@ -24,16 +24,16 @@ import numpy as np
 from geofuse import cgi_formulas
 from geofuse.fusion import MetricFusionEngine
 
-GVI_FORMULAS = ("weighted_average_gvi", "synergy_gvi")
-THREE_FORMULAS = ("weighted_average", "synergy")
+GVI_FORMULAS = ("weighted_average_gvi", "synergy_gm_gvi")
+THREE_FORMULAS = ("weighted_average", "synergy_gm")
 
 PARAMS = {
     "gvi_radius": 300,
     "veg_radius": 250,
     "terrain_radius": 250,
     "ndvi_radius": 800,
-    "streetview_stat": "percentile",
-    "streetview_percentile": 75,
+    **{f"{c}_stat": "percentile" for c in ("gvi", "veg", "terrain")},
+    **{f"{c}_percentile": 75 for c in ("gvi", "veg", "terrain")},
     "ndvi_stat": "mean",
     "ndvi_percentile": 50,
 }

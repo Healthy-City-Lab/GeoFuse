@@ -40,6 +40,7 @@ the first scale's rows are the primary ones.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -213,7 +214,7 @@ def split_rows(
     posterior: dict | None = None,
     specificity: dict | None = None,
     raw: dict | None = None,
-    raw_keep: "set[str] | None" = None,
+    raw_keep: set[str] | None = None,
     weighted: dict | None = None,
 ) -> list[dict]:
     """One split's quantities as ``(quantity, exposure)`` rows.
@@ -301,14 +302,14 @@ def split_rows(
 def scale_rows(
     engine: Any,
     params: dict,
-    scales: "list[float | None]",
+    scales: list[float | None],
     *,
     n_boot: int,
     exposures: dict | None = None,
     label: str = "",
     raw_exposures: dict | None = None,
-    raw_keep: "set[str] | None" = None,
-    fixed_iqr: "dict[str, float] | None" = None,
+    raw_keep: set[str] | None = None,
+    fixed_iqr: dict[str, float] | None = None,
 ) -> list[dict]:
     """The slope-type rows of the current split at other pattern scales.
 
@@ -357,9 +358,7 @@ def scale_rows(
     return rows
 
 
-def spatial_plus_rows(
-    report: dict | None, keep: "set[str] | None" = None
-) -> list[dict]:
+def spatial_plus_rows(report: dict | None, keep: set[str] | None = None) -> list[dict]:
     """A :meth:`MetricFusionEngine.compute_spatial_plus` report as split rows.
 
     Every row carries ``spatial_method = "spatial_plus"``, its
@@ -494,7 +493,7 @@ def spatial_plus_table(report: dict | None) -> list[dict]:
     return out
 
 
-def raw_rows(report: dict | None, keep: "set[str] | None" = None) -> list[dict]:
+def raw_rows(report: dict | None, keep: set[str] | None = None) -> list[dict]:
     """One split's raw-unit slopes (:meth:`compute_raw_effects`) as rows.
 
     The CGI's slope on the target per IQR and per p5–p95 range is
@@ -583,7 +582,7 @@ def _weighted_row(
     return row
 
 
-def weighted_rows(report: dict | None, keep: "set[str] | None" = None) -> list[dict]:
+def weighted_rows(report: dict | None, keep: set[str] | None = None) -> list[dict]:
     """One split's weighted report (:meth:`compute_weighted_report`) as rows.
 
     The same quantities as the unweighted rows, each tagged ``weighting =
@@ -899,9 +898,7 @@ def _holds(row: dict) -> bool | None:
     return lo > 0 or hi < 0
 
 
-def summarise(
-    rows: list[dict], primary_scale: "float | str | None" = None
-) -> list[dict]:
+def summarise(rows: list[dict], primary_scale: float | str | None = None) -> list[dict]:
     """Per ``(quantity, exposure)``: spread, share holding, corrected t.
 
     ``rows`` carry ``split`` and ``test_share`` next to the :func:`split_rows`
@@ -940,6 +937,8 @@ def summarise(
     def scale_order(text: str | None) -> tuple:
         if text is None or text == primary:
             return (0, 0.0)
+        if text == "selected":
+            return (1, -math.inf)
         return (2, 0.0) if text == "none" else (1, -float(text))
 
     out: list[dict] = []
@@ -1118,13 +1117,13 @@ def repeat(
     progress: Any = None,
     cancelled: Any = None,
     specificity: bool = False,
-    ladder: "list[float | None] | None" = None,
+    ladder: list[float | None] | None = None,
     report: str = "full",
     first: int = 1,
     fixed_iqr: dict | None = None,
-    distributions: "list[dict] | None" = None,
-    scale_profiles: "list[dict] | None" = None,
-    bandwidths: "list[dict] | None" = None,
+    distributions: list[dict] | None = None,
+    scale_profiles: list[dict] | None = None,
+    bandwidths: list[dict] | None = None,
 ) -> list[dict]:
     """Splits ``first … k_splits − 1`` (seeds ``split_seed + k``) as rows.
 

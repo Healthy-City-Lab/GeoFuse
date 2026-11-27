@@ -240,6 +240,21 @@ Nothing below is pre-specified.
   to a shift and a positive scale; these **composite weights** are what
   `parameters.csv` records. A channel with a small spread gets a large composite
   weight for the same influence.
+- **Composite map.** A run writes `composite_greenery_params.json`, the
+  discovered params with their provenance, which is all a composite needs to
+  be rebuilt. The composite GeoTIFF itself is opt-in ("Write composite map",
+  `write_composite_map`, off by default): it covers only the cells the
+  entities are exposed to, so for point entities it maps their locations.
+- **CGI maps of an area.** `geofuse cgi-map`, a `[[cgi_map]]` run-file step or
+  "Generate CGI Map" under the Fusion results applies a study's formula (or a
+  formula file) to every cell of an area of interest, one map per year when
+  years are given, from that year's NDVI and GVI files or ones it downloads
+  (GVI by the scraper or the Street View API, at a chosen sampling grid). A
+  run file can map one of its own fusion steps (`study = "@fusion.STEP"`).
+  Only cells whose centre lies inside the area are computed; each cell's
+  channels come from the study's own per-pixel aggregation, so the map matches
+  the study's values cell for cell. A sidecar reports each channel's coverage
+  of the area at its radius.
 - **Composite scaling.** "Scale composite map to [0, 1]" rescales the written
   map only; scores, the entity table and every reported effect use the raw
   composite.
@@ -376,7 +391,10 @@ Nothing below is pre-specified.
   splits and bootstraps: an intercept per entity cannot be estimated from one
   row each.
 - **Convergence is checked.** A posterior whose largest R-hat exceeds 1.05 is
-  logged as a warning and marked `converged = false` in the results.
+  logged as a warning and marked `converged = false` in the results. Each fit
+  also records how hard the sampler worked (`sampler`: leapfrog steps per draw,
+  the share of draws at the tree-depth cap, the adapted step size), so a slow
+  fit shows whether its draws are long or its gradients are.
 - **Recovery is measured on your own data.** A plasmode module
   (`geofuse.validation`, or `MetricFusionEngine.plasmode_recovery`) keeps the
   real exposure tensor and covariates, plants a known index into a simulated

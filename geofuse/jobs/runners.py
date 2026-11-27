@@ -1,7 +1,7 @@
 """Streamlit-free worker callables for the JobExecutor.
 
 Each runner has the signature ``run_xxx(ctx, *args, **kwargs)``. The first
-argument is always a :class:`~geofuse.persistence.job_executor.JobContext`,
+argument is always a :class:`~geofuse.jobs.subprocess_runner.SubprocJobContext`,
 used for progress publication, heartbeats, and cancellation polling. Runners
 never touch the ``JobStore`` directly and never import ``streamlit``.
 
@@ -18,11 +18,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -51,6 +50,7 @@ from geofuse.jobs import (
 from geofuse.jobs import outer_splits as _outer
 from geofuse.jobs.fusion_outputs import (
     _STANDALONE_CHANNEL_LABELS,
+    UNSAFE_NAME,
     _build_fusion_ledger,
     _comparator_family,
     _comparator_report,
@@ -66,12 +66,16 @@ from geofuse.jobs.fusion_outputs import (
     _specificity_report,
     _write_fusion_outputs,
     comparison_channel,
+    composite_path,
+    outcome_suffix,
     paired_verdict,
     specificity_exposures,
     stage_timing_rows,
+    study_folder,
     write_entity_table,
 )
 from geofuse.jobs.stage_ledger import DONE, FAILED, RUNNING, SKIPPED
+from geofuse.jobs.subprocess_runner import SubprocJobContext as JobContext
 from geofuse.logger import get_logger
 from geofuse.longitudinal import (
     GREENERY_CHANNELS,
@@ -88,7 +92,6 @@ from geofuse.mixedlm_postscore import (
 )
 from geofuse.ndvi import NDVIEngine, normalize_temporal_reducers
 from geofuse.ndvi_chains import output_stems
-from geofuse.persistence.job_executor import JobContext
 from geofuse.raster_sampling import LAZY_RASTER_THRESHOLD_BYTES, LazyRasterArray
 from geofuse.vector_io import read_vector_aliased_column, read_vector_subset
 from geofuse.vision import get_best_device
@@ -194,11 +197,7 @@ def run_gvi(
         with results_lock:
             dataset_data["accumulated"].append(res)
 
-    def check_cancel() -> bool:
-        return ctx.is_cancelled()
-
-    def check_pause() -> bool:
-        return bool(getattr(ctx, "is_paused", lambda: False)())
+    check_cancel, check_pause = _gvi_checks(ctx)
 
     # Publish the workload up front so the monitor can show scale / ETA.
     n_points = len(dataset_data["processed"])
@@ -318,8 +317,10 @@ def _write_gvi_outputs(
     res_df = gpd.GeoDataFrame(accumulated, crs=processed_crs)
     status = [c for c in (CAPTURE_STATUS_KEY, WINDOW_MISS_KEY) if c in res_df.columns]
     res_df = res_df.drop(columns=status)
+    # Rows in sampling-point order, whatever order the pipeline finished them.
     if "orig_index" in res_df.columns:
         res_df.set_index("orig_index", inplace=True)
+        res_df.sort_index(inplace=True, kind="stable")
         res_df.index.name = None
     if res_df.crs is None:
         res_df = res_df.set_crs("EPSG:4326")
@@ -612,11 +613,7 @@ def run_gvi_column(
     max_year_diff = run_args.get("max_year_diff")
     output_paths: list[str] = [job_folder]
 
-    def check_cancel() -> bool:
-        return ctx.is_cancelled()
-
-    def check_pause() -> bool:
-        return bool(getattr(ctx, "is_paused", lambda: False)())
+    check_cancel, check_pause = _gvi_checks(ctx)
 
     # Build every year's sampling grid up front so the monitor can report the
     # true total workload (and the per-year split) before any downloading
@@ -796,36 +793,74 @@ def _ndvi_on_progress_factory(
     return on_ndvi_progress
 
 
-def _ndvi_output_paths(
-    folder: str,
-    output_name: str,
-    temporal_reducers: Sequence[str],
-    *,
-    chains: Sequence[Mapping] | None = None,
-    save_geotiff: bool,
-    save_gpkg: bool,
-    save_geojson: bool,
-    save_cluster_tiles: bool,
-) -> list[str]:
-    """Existing files of one NDVI download, every statistic (or every
-    aggregation chain) in turn."""
+def _ndvi_options(args: dict) -> dict:
+    """``download_and_process`` options both NDVI runners pass, from the
+    runner's arguments (its ``locals()``); both ends of a range included."""
+    return {
+        "cloud_max": args["cloud_pct"],
+        "resolution": args["resolution"],
+        "write_geotiff": args["save_geotiff"],
+        "write_geojson": args["save_geojson"],
+        "write_geopackage": args["save_gpkg"],
+        "write_cluster_tiles": args["save_cluster_tiles"],
+        "satellite": args["satellite"],
+        "coverage_rescue": args["coverage_rescue"],
+        "temporal_reducers": args["temporal_reducers"],
+        "water_mask": args["water_mask"],
+        "cloud_handling": args["cloud_handling"],
+        "reflectance": args["reflectance"],
+        "substitute_2012": args["substitute_2012"],
+        "preset": args["preset"],
+        "end_inclusive": True,
+        "chains": args["chains"],
+    }
+
+
+def _ndvi_output_paths(folder: str, output_name: str, options: dict) -> list[str]:
+    """Existing files of one NDVI download (``options`` from
+    :func:`_ndvi_options`), every statistic (or every aggregation chain) in
+    turn."""
     paths: list[str] = []
     stems = output_stems(
-        output_name, normalize_temporal_reducers(temporal_reducers), chains or ()
+        output_name,
+        normalize_temporal_reducers(options["temporal_reducers"]),
+        options["chains"] or (),
     )
     for base in stems.values():
         stem = os.path.join(folder, base)
         for suffix, enabled in (
-            ("_ndvi.tif", save_geotiff),
-            ("_ndvi.gpkg", save_gpkg),
-            ("_ndvi.geojson", save_geojson),
+            ("_ndvi.tif", options["write_geotiff"]),
+            ("_ndvi.gpkg", options["write_geopackage"]),
+            ("_ndvi.geojson", options["write_geojson"]),
             ("_ndvi.json", True),
         ):
             if enabled and os.path.exists(stem + suffix):
                 paths.append(stem + suffix)
-        if save_cluster_tiles and os.path.isdir(stem + "_ndvi_tiles"):
+        if options["write_cluster_tiles"] and os.path.isdir(stem + "_ndvi_tiles"):
             paths.append(stem + "_ndvi_tiles")
     return paths
+
+
+def _gvi_checks(ctx: JobContext) -> tuple[Callable[[], bool], Callable[[], bool]]:
+    """``(cancel check, pause check)`` the GVI engine polls between points."""
+
+    def check_pause() -> bool:
+        return bool(getattr(ctx, "is_paused", lambda: False)())
+
+    return ctx.is_cancelled, check_pause
+
+
+def _pausable_cancel(ctx: JobContext) -> Callable[[], bool]:
+    """An engine's cancel check: polled at safe points (between tiles, at
+    stage boundaries), it blocks while the job is paused, so a pause holds the
+    run without dropping queued work."""
+
+    def check_cancel() -> bool:
+        if hasattr(ctx, "wait_while_paused"):
+            ctx.wait_while_paused()
+        return ctx.is_cancelled()
+
+    return check_cancel
 
 
 def run_ndvi(
@@ -865,43 +900,18 @@ def run_ndvi(
     """
     from geofuse.crs_utils import buffer_gdf_union_metres
 
+    options = _ndvi_options(locals())
     ctx.progress(status_text="Initializing Earth Engine...")
     engine = NDVIEngine(project_id=ee_project)
-    geometry = buffer_gdf_union_metres(dataset_data["raw"], buffer_m)
-
-    on_progress = _ndvi_on_progress_factory(ctx)
-
-    def check_cancel() -> bool:
-        # The engine polls this at safe points (between tiles, around retries),
-        # so blocking here pauses the download without dropping queued tiles.
-        if hasattr(ctx, "wait_while_paused"):
-            ctx.wait_while_paused()
-        return ctx.is_cancelled()
-
     result = engine.download_and_process(
-        geometry=geometry,
+        geometry=buffer_gdf_union_metres(dataset_data["raw"], buffer_m),
         start_date=start_date,
         end_date=end_date,
         output_name=output_name,
-        cloud_max=cloud_pct,
-        resolution=resolution,
         folder=output_dir,
-        cancel_callback=check_cancel,
-        ndvi_progress_callback=on_progress,
-        write_geotiff=save_geotiff,
-        write_geojson=save_geojson,
-        write_geopackage=save_gpkg,
-        write_cluster_tiles=save_cluster_tiles,
-        satellite=satellite,
-        coverage_rescue=coverage_rescue,
-        temporal_reducers=temporal_reducers,
-        water_mask=water_mask,
-        cloud_handling=cloud_handling,
-        reflectance=reflectance,
-        substitute_2012=substitute_2012,
-        preset=preset,
-        end_inclusive=True,
-        chains=chains,
+        cancel_callback=_pausable_cancel(ctx),
+        ndvi_progress_callback=_ndvi_on_progress_factory(ctx),
+        **options,
     )
 
     if result.get("status") == "cancelled":
@@ -909,16 +919,7 @@ def run_ndvi(
     if result.get("status") != "success":
         raise RuntimeError(result.get("message", "NDVI run failed"))
 
-    output_paths = _ndvi_output_paths(
-        output_dir,
-        output_name,
-        temporal_reducers,
-        chains=chains,
-        save_geotiff=save_geotiff,
-        save_gpkg=save_gpkg,
-        save_geojson=save_geojson,
-        save_cluster_tiles=save_cluster_tiles,
-    )
+    output_paths = _ndvi_output_paths(output_dir, output_name, options)
 
     ctx.progress(value=1.0, status_text="Completed")
     return {"output_paths": output_paths}
@@ -1078,6 +1079,7 @@ def run_ndvi_column(
     """
     from geofuse.crs_utils import buffer_gdf_union_metres
 
+    options = _ndvi_options(locals())
     gdf, years = _column_years(
         dataset_data["raw"], date_column, season_start_month, season_end_month
     )
@@ -1092,13 +1094,7 @@ def run_ndvi_column(
 
     engine = NDVIEngine(project_id=ee_project)
     output_paths: list[str] = [job_folder]
-
-    def check_cancel() -> bool:
-        # Blocking here pauses the Earth Engine download at a tile boundary;
-        # queued tiles are untouched and resume where they left off.
-        if hasattr(ctx, "wait_while_paused"):
-            ctx.wait_while_paused()
-        return ctx.is_cancelled()
+    check_cancel = _pausable_cancel(ctx)
 
     for idx, (year, year_gdf, start_d, end_d) in enumerate(years):
         if ctx.is_cancelled():
@@ -1126,26 +1122,11 @@ def run_ndvi_column(
             start_date=start_d,
             end_date=end_d,
             output_name=output_name,
-            cloud_max=cloud_pct,
-            resolution=resolution,
             folder=job_folder,
             cancel_callback=check_cancel,
             ndvi_progress_callback=on_progress,
-            write_geotiff=save_geotiff,
-            write_geojson=save_geojson,
-            write_geopackage=save_gpkg,
-            write_cluster_tiles=save_cluster_tiles,
-            satellite=satellite,
-            coverage_rescue=coverage_rescue,
             crs_override=crs_override,
-            temporal_reducers=temporal_reducers,
-            water_mask=water_mask,
-            cloud_handling=cloud_handling,
-            reflectance=reflectance,
-            substitute_2012=substitute_2012,
-            preset=preset,
-            end_inclusive=True,
-            chains=chains,
+            **options,
         )
         if result.get("status") == "cancelled":
             return {"output_paths": output_paths}
@@ -1153,18 +1134,7 @@ def run_ndvi_column(
             _log_ndvi("WARN", f"Year {year} failed: {result.get('message')}")
             continue
 
-        output_paths.extend(
-            _ndvi_output_paths(
-                job_folder,
-                output_name,
-                temporal_reducers,
-                chains=chains,
-                save_geotiff=save_geotiff,
-                save_gpkg=save_gpkg,
-                save_geojson=save_geojson,
-                save_cluster_tiles=save_cluster_tiles,
-            )
-        )
+        output_paths.extend(_ndvi_output_paths(job_folder, output_name, options))
 
     ctx.progress(value=1.0, status_text="Completed")
     return {"output_paths": output_paths}
@@ -1173,9 +1143,6 @@ def run_ndvi_column(
 # ────────────────────────────────────────────────────────────────────
 # Fusion runner
 # ────────────────────────────────────────────────────────────────────
-
-
-_STUDY_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
 def _fmt_or_na(value: Any, spec: str) -> str:
@@ -1306,13 +1273,13 @@ def _run_outer_splits(
     label: str,
     specificity: bool = False,
     specificity_exposures: dict | None = None,
-    ladder: "list[float | None] | None" = None,
+    ladder: list[float | None] | None = None,
     primary_scale: float | None = None,
     report: str = "full",
     fixed_iqr: dict | None = None,
     raw_exposures: dict | None = None,
-    scale_profiles: "list[dict] | None" = None,
-    bandwidths: "list[dict] | None" = None,
+    scale_profiles: list[dict] | None = None,
+    bandwidths: list[dict] | None = None,
 ) -> dict | None:
     """The first split's results and ``k_splits − 1`` repeats, summarised.
 
@@ -1342,6 +1309,8 @@ def _run_outer_splits(
         for r in _outer.distribution_rows(first_split.get("raw"))
         if r["exposure"] == "cgi" or r["exposure"] in set(standalones) | scored
     ]
+    # Each repeat's fit sets the engine's formula to its own form.
+    formula = engine.cgi_formula
     try:
         rows = []
         info = _outer.split_info(engine)
@@ -1428,6 +1397,7 @@ def _run_outer_splits(
         rows = None
     finally:
         engine._active_greenery_channel = "cgi"
+        engine.cgi_formula = formula
         engine._fit_label = "split 0"
         engine.split_data(random_state=int(split_seed), **split_kwargs)
         engine.best_params = dict(headline_params)
@@ -1540,6 +1510,7 @@ def _run_outer_null(
         ctx.progress(status_text=f"[{label}] Null outcome {done}/{total}...")
 
     report = None
+    formula = engine.cgi_formula
     try:
         report = _null.run(
             engine,
@@ -1574,6 +1545,7 @@ def _run_outer_null(
         return None
     finally:
         engine._active_greenery_channel = "cgi"
+        engine.cgi_formula = formula
         engine._fit_label = "split 0"
         engine.split_data(random_state=int(split_seed), **restore_split)
         engine.best_params = dict(headline_params)
@@ -1609,220 +1581,25 @@ def _build_fusion_study_name(
     if suffix:
         parts.append(suffix)
     raw = "__".join(parts)
-    return _STUDY_NAME_UNSAFE.sub("_", raw).strip("_") or "fusion_study"
+    return UNSAFE_NAME.sub("_", raw).strip("_") or "fusion_study"
 
 
-def _spatial_df_list(
-    spatial_adjust_df: "list[int] | None", spatial_adjust_max_df: "int | None"
-) -> list[int]:
-    """The df list a run compares: the older ``max_df`` N as ``0 … N``, else
-    ``spatial_adjust_df``, else the default list."""
+def _spatial_df_list(spatial_adjust_df: list[int] | None) -> list[int]:
+    """The df list a run compares: ``spatial_adjust_df``, else the default."""
     from geofuse import spatial_basis
 
-    if spatial_adjust_max_df is not None:
-        if spatial_adjust_df is not None:
-            raise ValueError(
-                "Give spatial_adjust_df or the older spatial_adjust_max_df, not both."
-            )
-        return list(range(0, max(1, int(spatial_adjust_max_df)) + 1))
     if spatial_adjust_df is not None:
         return sorted({int(d) for d in spatial_adjust_df})
     return list(spatial_basis.DEFAULT_DF_CANDIDATES)
 
 
-def _spatial_scale_list(value: "list[float] | float | None") -> list[float]:
+def _spatial_scale_list(value: list[float] | float | None) -> list[float]:
     """The pattern scales of a run in the order given, duplicates dropped:
     empty without a scale (df mode)."""
     if value is None:
         return []
     values = value if isinstance(value, list | tuple) else [value]
     return list(dict.fromkeys(float(v) for v in values))
-
-
-def _non_default_options(values: dict) -> dict:
-    """``values`` without the smoothing settings at the engine's defaults."""
-    from geofuse import exposure_response, objective_scoring, spatial_basis
-
-    defaults = {
-        "spatial_adjust_criterion": spatial_basis.CRITERIA[0],
-        "spatial_adjust_neighbours": spatial_basis.DEFAULT_NEIGHBOURS,
-        "spatial_adjust_knots_min": spatial_basis.DEFAULT_KNOTS_MIN,
-        "spatial_adjust_knots_max": spatial_basis.DEFAULT_KNOTS_MAX,
-        "residualize_spline_df": objective_scoring.SPLINE_DF,
-        "residualize_spline_min_unique": objective_scoring.SPLINE_MIN_UNIQUE,
-        "exposure_response_spline_df": exposure_response.SPLINE_DF,
-    }
-    return {k: v for k, v in values.items() if v != defaults[k]}
-
-
-def _fingerprint_spelling(method: str, select: str | None, tune_method: str) -> str:
-    """The adjustment as the search fingerprint spells it.
-
-    A basis adjustment keeps the names it had before the methods were named
-    by what they compute (``ks_aic`` when the outcome model picks the df,
-    ``spatial_plus`` otherwise), so earlier runs keep their hash. Spatial+
-    reaches only the reports, so it leaves the search's hash alone unless it
-    also residualizes the search inputs.
-    """
-    if method == "basis":
-        return "ks_aic" if select == "df_outcome_ic" else "spatial_plus"
-    if method == "spatial_plus" and tune_method == "spatial_plus_inputs":
-        return "spatial_plus_inputs"
-    return "none"
-
-
-def _fusion_config_fingerprint(
-    *,
-    buffer_meters: float,
-    gvi_buffer_min_m: float,
-    gvi_buffer_max_m: float,
-    gvi_buffer_step_m: float,
-    ndvi_buffer_min_m: float,
-    ndvi_buffer_max_m: float,
-    ndvi_buffer_step_m: float,
-    cgi_formula: str,
-    covariate_columns: list[str] | None,
-    whole_grid_scaling: bool,
-    cgi_grid_spacing_m: float | None,
-    area_balanced_split: bool,
-    test_size: float,
-    covariate_types: dict[str, str] | None = None,
-    spatial_split: bool = False,
-    spatial_block_size_m: float | None = None,
-    n_spatial_blocks: int | None = None,
-    spatial_adjust_method: str = "none",
-    spatial_adjust_max_df: int | None = None,
-    spatial_adjust_eps_m: float | None = None,
-    spatial_adjust_df: list[int] | None = None,
-    spatial_options: dict | None = None,
-    residualize_options: dict | None = None,
-    gvi_ladder_spacing: str = "linear",
-    gvi_ladder_rungs: int = 15,
-    ndvi_ladder_spacing: str = "linear",
-    ndvi_ladder_rungs: int = 15,
-    exposure_kernel: str = "none",
-    exposure_radius_m: float = 100.0,
-    exposure_plateau_m: float = 0.0,
-    exposure_sigma_m: float = 35.0,
-    gvi_min_coverage: float = 0.95,
-    drop_collinear_channels: bool = False,
-    categorical_missing: str = "drop",
-    split_seed: int = 42,
-    spatial_split_mode: str = "stripe",
-) -> str:
-    """8-char hex hash of every setting that changes the search space / split.
-
-    Anything that affects which params are suggested or which entities are
-    sampled lives here; purely cosmetic knobs (standalone toggle, bootstrap
-    counts) are excluded so they don't fragment the per-job caches.
-    ``spatial_options`` / ``residualize_options`` hold the smoothing settings
-    that differ from their defaults (:func:`_non_default_options`), so a run
-    at the defaults keeps its hash.
-    """
-    import hashlib as _hl
-
-    dfs = _spatial_df_list(spatial_adjust_df, spatial_adjust_max_df)
-    # A df list 0 … N is the older ``max_df`` N, so it keeps that hash.
-    df_text = (
-        str(dfs[-1])
-        if dfs == list(range(dfs[-1] + 1))
-        else ",".join(str(d) for d in dfs)
-    )
-
-    payload = "|".join(
-        [
-            f"bm:{buffer_meters:.1f}",
-            f"gvi:{gvi_buffer_min_m:.1f}-{gvi_buffer_max_m:.1f}@{gvi_buffer_step_m:.1f}",
-            f"ndvi:{ndvi_buffer_min_m:.1f}-{ndvi_buffer_max_m:.1f}@{ndvi_buffer_step_m:.1f}",
-            f"fmla:{cgi_formula}",
-            f"cov:{','.join(sorted(covariate_columns or []))}",
-            f"wg:{int(whole_grid_scaling)}",
-            f"grid:{cgi_grid_spacing_m if cgi_grid_spacing_m is not None else 'na'}",
-            f"ab:{int(area_balanced_split)}",
-            f"ts:{test_size:.3f}",
-            f"sp:{int(spatial_split)}",
-            f"spb:{spatial_block_size_m if spatial_block_size_m is not None else 'na'}",
-            f"spn:{n_spatial_blocks if n_spatial_blocks is not None else 'na'}",
-            # Bump when the search space / selection scheme changes so old
-            # per-job caches can't pool with a new run.
-            "sel:stabsel-cpss-v3",
-            f"gmc:{gvi_min_coverage:g}",
-        ]
-        # Dropping high-VIF channels changes the search; only appended when on.
-        + (["dvc:1"] if drop_collinear_channels else [])
-        # An exposure buffer changes every entity's cells, so it splits the
-        # cache; only appended when on so unbuffered runs keep their hash.
-        + (
-            [
-                f"exp:{exposure_kernel}@{exposure_radius_m:g}@"
-                f"{exposure_plateau_m:g}@{exposure_sigma_m:g}"
-            ]
-            if exposure_kernel != "none"
-            else []
-        )
-        # Spatial-confounding adjustment changes the objective, so it splits the
-        # cache; only appended when on so legacy runs keep their hash.
-        + (
-            [
-                f"spadj:{spatial_adjust_method}@{df_text}@"
-                f"{spatial_adjust_eps_m if spatial_adjust_eps_m is not None else 'auto'}"
-            ]
-            + [f"{k}:{v}" for k, v in sorted((spatial_options or {}).items())]
-            if spatial_adjust_method and spatial_adjust_method != "none"
-            else []
-        )
-        + [f"{k}:{v}" for k, v in sorted((residualize_options or {}).items())]
-        # Categorical covariates change the design matrix (one-hot dummies), so
-        # they split the cache; only appended when any covariate is categorical
-        # so legacy (all-numeric) runs keep their hash.
-        + (
-            [
-                "covt:"
-                + ",".join(
-                    f"{k}={v}"
-                    for k, v in sorted((covariate_types or {}).items())
-                    if str(v).lower() == "categorical"
-                )
-            ]
-            if any(
-                str(v).lower() == "categorical"
-                for v in (covariate_types or {}).values()
-            )
-            else []
-        )
-        # A missing level adds a dummy column; only appended when one can be
-        # added, so dropping runs keep their hash.
-        + (
-            [f"catna:{categorical_missing}"]
-            if categorical_missing != "drop"
-            and any(
-                str(v).lower() == "categorical"
-                for v in (covariate_types or {}).values()
-            )
-            else []
-        )
-        # A log-spaced ladder has other rungs; only appended when one is used,
-        # so linear-ladder runs keep their hash.
-        + (
-            [
-                f"lad:gvi={gvi_ladder_spacing}{int(gvi_ladder_rungs)},"
-                f"ndvi={ndvi_ladder_spacing}{int(ndvi_ladder_rungs)}"
-            ]
-            if "log" in (gvi_ladder_spacing, ndvi_ladder_spacing)
-            else []
-        )
-        # Another split seed holds out other rows; only appended when the seed
-        # is not the default, so default runs keep their hash.
-        + ([f"ss:{int(split_seed)}"] if int(split_seed) != 42 else [])
-        # Randomly drawn test blocks are another split; only appended when
-        # used, so striped runs keep their hash.
-        + (
-            [f"spm:{spatial_split_mode}"]
-            if spatial_split and spatial_split_mode != "stripe"
-            else []
-        )
-    )
-    return _hl.sha256(payload.encode()).hexdigest()[:8]
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -1945,6 +1722,28 @@ def _resolve_longitudinal_spec(
 
 # Human labels for the standalone channels surfaced in ledger stages and
 # logs. Keys match the engine's ``greenery_channel`` values.
+#: ``run_fusion`` arguments left out of the run's settings record: the files,
+#: the credentials and the job context.
+_NOT_RECORDED = frozenset(
+    {
+        "ctx",
+        "target_path",
+        "target_features_geojson",
+        "target_cleanup_dir",
+        "target_cleanup_file",
+        "veg_path",
+        "terrain_path",
+        "ndvi_path",
+        "gvi_api_key",
+        "ndvi_project_id",
+        "output_dir",
+    }
+)
+#: Recorded settings that only say how a run computes or what it is called,
+#: left out of its hash so changing them keeps the caches the hash names.
+_NOT_HASHED = frozenset({"outer_null_workers", "run_name"})
+
+
 def run_fusion(
     ctx: JobContext,
     *,
@@ -1982,6 +1781,7 @@ def run_fusion(
     outer_null_stop_high: int | None = None,
     outer_null_workers: int | None = None,
     gvi_api_key: str | None = None,
+    run_name: str | None = None,
     ndvi_start_date: str | None = None,
     ndvi_end_date: str | None = None,
     ndvi_project_id: str | None = None,
@@ -2001,9 +1801,9 @@ def run_fusion(
     exposure_plateau_m: float = 0.0,
     exposure_sigma_m: float = 35.0,
     whole_grid_scaling: bool = False,
+    write_composite_map: bool = False,
     area_balanced_split: bool = False,
     spatial_adjust_method: str = "none",
-    spatial_adjust_max_df: int | None = None,
     spatial_adjust_eps_m: float | None = None,
     spatial_adjust_df: list[int] | None = None,
     spatial_adjust_criterion: str = "aic",
@@ -2011,7 +1811,7 @@ def run_fusion(
     spatial_adjust_knots_min: int = 35,
     spatial_adjust_knots_max: int = 150,
     spatial_paired_smooth: str = "own",
-    spatial_adjust_scale_m: "list[float] | float | None" = None,
+    spatial_adjust_scale_m: list[float] | float | None = None,
     spatial_adjust_min_component: int | None = None,
     spatial_tune_scale_m: float | None = None,
     spatial_adjust_select: str | None = None,
@@ -2029,7 +1829,6 @@ def run_fusion(
     residualize_spline_df: int = 4,
     residualize_spline_min_unique: int = 7,
     exposure_response_spline_df: int = 4,
-    search_scoring_method: str = "mom_em3",
     channel_set: str = "",
     index_form: str = "sweep",
     sweep_splits: int = 40,
@@ -2128,6 +1927,8 @@ def run_fusion(
     report, and give the decision's false-positive rate
     (:mod:`geofuse.jobs.outer_null`), stopped early by the
     ``outer_null_stop_*`` rule when set."""
+    # Every argument, for the run's settings record.
+    run_args = dict(locals())
     # Bound before the body so the handlers below can close out the ledger no
     # matter how early a run fails.
     ledger = None
@@ -2177,8 +1978,8 @@ def run_fusion(
         index_forms: tuple[str, ...] = (
             _bayesian_index.FORMS if index_form == "sweep" else (index_form,)
         )
-        # A job recorded before the select setting existed passes no
-        # ``spatial_adjust_select``: its method is mapped to what it computed.
+        # A basis given no ``spatial_adjust_select`` gets the one its scale
+        # settings imply.
         spatial_adjust_method, spatial_adjust_select = _settings.spatial_method_pair(
             spatial_adjust_method,
             spatial_adjust_select,
@@ -2294,233 +2095,27 @@ def run_fusion(
         )
         ctx.update_stage_ledger(ledger.to_dict())
 
-        # Smoothing settings: recorded when they act (a spatially adjusted run,
-        # spline residualizing) or differ from their default, so a run without
-        # them keeps its record and hash.
-        spatial_dfs = _spatial_df_list(spatial_adjust_df, spatial_adjust_max_df)
-        # The scale settings act only when set, so they join the record and
-        # hash only then.
-        scale_settings: dict[str, Any] = {}
-        if spatial_scales:
-            scale_settings["spatial_adjust_scale_m"] = list(spatial_scales)
-        if spatial_adjust_min_component:
-            scale_settings["spatial_adjust_min_component"] = int(
-                spatial_adjust_min_component
-            )
-        if spatial_tune_scale_m:
-            scale_settings["spatial_tune_scale_m"] = float(spatial_tune_scale_m)
-        spatial_settings = {
-            "spatial_adjust_criterion": str(spatial_adjust_criterion),
-            "spatial_adjust_neighbours": int(spatial_adjust_neighbours),
-            "spatial_adjust_knots_min": int(spatial_adjust_knots_min),
-            "spatial_adjust_knots_max": int(spatial_adjust_knots_max),
-        }
-        selection_settings = {
-            "spatial_select_scales_m": list(
-                spatial_select_scales_m or _settings.SPATIAL_SELECT_SCALES_M
-            ),
-            "spatial_select_criterion": str(spatial_select_criterion),
-            "spatial_select_controls": str(spatial_select_controls),
-        }
-        plus_settings = {
-            "spatial_plus_groups_column": spatial_plus_groups_column or None,
-            "spatial_plus_k": int(spatial_plus_k),
-            "spatial_plus_criterion": str(spatial_plus_criterion),
-            "spatial_plus_checks": list(spatial_plus_checks or []),
-            "spatial_plus_step1_covariates": bool(spatial_plus_step1_covariates),
-        }
-        # The search-side options that act: they change the search, so they
-        # join the fingerprint (only when set, so other runs keep their hash).
-        tune_options: dict[str, Any] = {}
-        if str(spatial_tune_method) != "basis":
-            tune_options["spatial_tune_method"] = str(spatial_tune_method)
-            tune_options.update(plus_settings)
-        if spatial_adjust_method == "basis" and str(spatial_tune_select) == "scale_ic":
-            tune_options["spatial_tune_select"] = "scale_ic"
-            tune_options.update(selection_settings)
-        if spatial_adjust_method == "basis" and spatial_adjust_select == "scale_ic":
-            tune_options["spatial_adjust_select"] = "scale_ic"
-            tune_options.update(selection_settings)
-        spatial_record: dict[str, Any] = {}
-        if spatial_adjust_method == "basis":
-            spatial_record = {
-                "spatial_adjust_method": "basis",
-                "spatial_adjust_select": str(spatial_adjust_select),
-                "spatial_adjust_df": list(spatial_dfs),
-                "spatial_adjust_eps_m": spatial_adjust_eps_m,
-                **spatial_settings,
-                "spatial_paired_smooth": str(spatial_paired_smooth),
-                **scale_settings,
-                **(
-                    selection_settings
-                    if "scale_ic" in (spatial_adjust_select, spatial_tune_select)
-                    else {}
-                ),
-                **(
-                    {"spatial_tune_select": str(spatial_tune_select)}
-                    if spatial_tune_select != "fixed_scale"
-                    else {}
-                ),
-            }
-        elif spatial_adjust_method == "spatial_plus":
-            spatial_record = {
-                "spatial_adjust_method": "spatial_plus",
-                "spatial_adjust_eps_m": spatial_adjust_eps_m,
-                "spatial_adjust_min_component": spatial_adjust_min_component,
-                **plus_settings,
-                "spatial_tune_method": str(spatial_tune_method),
-            }
-        spline_settings = {
-            "residualize_spline_df": int(residualize_spline_df),
-            "residualize_spline_min_unique": int(residualize_spline_min_unique),
-        }
-        spline_record: dict[str, Any] = (
-            dict(spline_settings) if residualize_method == "spline" else {}
-        )
-        spline_record.update(
-            _non_default_options(
-                {"exposure_response_spline_df": int(exposure_response_spline_df)}
-            )
-        )
+        spatial_dfs = _spatial_df_list(spatial_adjust_df)
 
         # Settings snapshot written verbatim into each job's ``study_results``
-        # so the run is reproducible from disk (the job store records the same
-        # config, but the JSON travels with the artifacts). Secrets and
-        # infra-only handles (API key, project id, file paths, engine class)
-        # are intentionally excluded.
+        # so the run is reproducible from disk: every argument except the
+        # files, the credentials and the job context, with the values the run
+        # derived from them.
         run_config_record: dict[str, Any] = {
-            "objective_metric": objective_metric,
-            "residualize_method": str(residualize_method),
-            **spline_record,
-            "search_scoring_method": str(search_scoring_method),
-            "cgi_formula": cgi_formula,
-            "channel_set": channel_set,
-            "index_form": index_form,
-            "covariate_columns": list(covariate_columns or []),
-            "categorical_missing": str(categorical_missing),
-            "standalone_channels": list(standalones),
-            "test_size": float(test_size),
-            "n_bins": n_bins,
-            "sweep_splits": int(sweep_splits),
-            "discovery_reps": int(discovery_reps),
-            "discovery_shuffles": int(discovery_shuffles),
-            "gain_splits": int(gain_splits),
-            "null_calibration_runs": int(null_calibration_runs),
-            "posterior_draws": int(posterior_draws),
-            "posterior_warmup": int(posterior_warmup),
-            "posterior_chains": int(posterior_chains),
-            # Only off their defaults: unchanged runs keep their record and hash.
-            **({} if synergy_warm_start else {"synergy_warm_start": False}),
-            **(
-                {
-                    "outer_warm_start": bool(outer_warm_start),
-                    "outer_posterior_draws": outer_posterior_draws,
-                    "outer_posterior_warmup": outer_posterior_warmup,
-                    "outer_posterior_chains": outer_posterior_chains,
-                }
-                if int(outer_splits) > 1
-                else {}
-            ),
-            **(
-                {"outer_report": str(outer_report)}
-                if int(outer_splits) > 1 and str(outer_report) != "full"
-                else {}
-            ),
-            **(
-                {
-                    "outer_null_runs": int(outer_null_runs),
-                    "outer_null_kind": str(outer_null_kind),
-                    "outer_null_group": outer_null_group or None,
-                    **(
-                        {
-                            "outer_null_gaps": {
-                                "spatial_adjust_eps_m": spatial_adjust_eps_m,
-                                "spatial_adjust_min_component": (
-                                    spatial_adjust_min_component
-                                ),
-                            }
-                        }
-                        if not outer_null_group
-                        and spatial_adjust_method != "basis"
-                        and (spatial_adjust_eps_m or spatial_adjust_min_component)
-                        else {}
-                    ),
-                    "outer_null_stop": (
-                        {
-                            "after": outer_null_stop_after,
-                            "low": outer_null_stop_low,
-                            "high": outer_null_stop_high,
-                        }
-                        if outer_null_stop_after
-                        else None
-                    ),
-                }
-                if int(outer_splits) > 1 and int(outer_null_runs or 0) > 0
-                else {}
-            ),
-            "radius_prior": str(radius_prior),
-            "gvi_min_coverage": float(gvi_min_coverage),
-            "buffer_meters": buffer_meters,
-            "gvi_buffer_min_m": gvi_buffer_min_m,
-            "gvi_buffer_max_m": gvi_buffer_max_m,
-            "gvi_buffer_step_m": gvi_buffer_step_m,
-            "ndvi_buffer_min_m": ndvi_buffer_min_m,
-            "ndvi_buffer_max_m": ndvi_buffer_max_m,
-            "ndvi_buffer_step_m": ndvi_buffer_step_m,
-            "gvi_ladder_spacing": str(gvi_ladder_spacing),
-            "gvi_ladder_rungs": int(gvi_ladder_rungs),
-            "ndvi_ladder_spacing": str(ndvi_ladder_spacing),
-            "ndvi_ladder_rungs": int(ndvi_ladder_rungs),
-            "ndvi_resolution_m": ndvi_resolution_m,
-            "gvi_grid_spacing_m": gvi_grid_spacing_m,
-            "cgi_grid_spacing_m": cgi_grid_spacing_m,
-            "exposure_kernel": str(exposure_kernel),
-            "exposure_radius_m": float(exposure_radius_m),
-            "exposure_plateau_m": float(exposure_plateau_m),
-            "exposure_sigma_m": float(exposure_sigma_m),
-            "whole_grid_scaling": bool(whole_grid_scaling),
-            "area_balanced_split": bool(area_balanced_split),
-            "spatial_split": bool(spatial_split),
-            "spatial_block_size_m": spatial_block_size_m,
-            "n_spatial_blocks": n_spatial_blocks,
-            "spatial_split_mode": str(spatial_split_mode),
-            "split_seed": int(split_seed),
-            "outer_splits": int(outer_splits),
-            "outer_comparators": str(outer_comparators),
-            "check_collinearity": bool(check_collinearity),
-            "vif_threshold": float(vif_threshold),
-            "drop_collinear_channels": bool(drop_collinear_channels),
-            "report_ci_bootstrap": int(report_ci_n),
-            "report_effects_bootstrap": int(report_effects_bootstrap),
-            "report_effects_permutations": int(report_effects_permutations),
-            "exposure_iqr": exposure_iqr,
-            **({"fixed_iqr": dict(fixed_iqr)} if fixed_iqr else {}),
-            **(
-                {"weight_column": weight_column, "weight_search": bool(weight_search)}
-                if weight_column
-                else {}
-            ),
-            "moderator_columns": list(moderator_columns or []),
-            "negative_controls": list(negative_controls or []),
-            "negative_control_retune": bool(negative_control_retune),
-            # Only when on: off, the record and its hash match a run without it.
-            **({"specificity_contrast": True} if specificity_contrast else {}),
-            **spatial_record,
-            "comparators": list(comparator_cols),
-            "comparators_primary": list(primary_cols),
-            "report_paired_bootstrap": int(report_paired_bootstrap),
-            "cache_metrics": bool(cache_metrics),
-            "resume_existing_study": bool(resume_existing_study),
-            "ndvi_start_date": ndvi_start_date,
-            "ndvi_end_date": ndvi_end_date,
-            "multi_objective_requested": bool(multi_objective_requested),
-            "longitudinal_spec": longitudinal_spec_payload,
-            "target_display_name": target_display_name,
-            "selection_method": "bayesian_index",
+            k: v for k, v in run_args.items() if k not in _NOT_RECORDED
         }
-        # A short hash of the settings above, so a result can be matched against
-        # the configuration that produced it — and a pre-registered analysis can
-        # be shown to be the one that ran, rather than asserted to be.
+        run_config_record.update(
+            cgi_formula=cgi_formula,
+            standalone_channels=list(standalones),
+            posterior_warmup=int(posterior_warmup),
+            report_ci_bootstrap=int(report_ci_n),
+            spatial_adjust_method=spatial_adjust_method,
+            spatial_adjust_select=spatial_adjust_select,
+            spatial_adjust_df=list(spatial_dfs),
+            comparators=list(comparator_cols),
+            comparators_primary=list(primary_cols),
+            selection_method="bayesian_index",
+        )
         if weight_search:
             _log_fusion(
                 "WARN",
@@ -2528,8 +2123,12 @@ def run_fusion(
                 "posterior and the null calibration refer to the weighted "
                 "likelihood, not to the sample's.",
             )
+        # A short hash of the settings above, so a result can be matched against
+        # the configuration that produced it; its first 8 characters name the
+        # job's search caches.
+        hashed = {k: v for k, v in run_config_record.items() if k not in _NOT_HASHED}
         run_config_record["config_hash"] = hashlib.sha256(
-            json.dumps(run_config_record, sort_keys=True, default=str).encode()
+            json.dumps(hashed, sort_keys=True, default=str).encode()
         ).hexdigest()[:16]
 
         def stage(key: str, status: str, message: str = "") -> None:
@@ -2563,13 +2162,15 @@ def run_fusion(
 
         cache_dir = os.path.join(output_dir, "fusion_cache")
 
-        # Per-run artifact folder so reruns don't overwrite each other.
+        # Per-run artifact folder so reruns don't overwrite each other; the
+        # run's name lets a later step find its newest one (``latest_study``).
         from datetime import datetime as _dt
 
-        _job_short = ctx.job_id.replace("-", "")[:8] if ctx.job_id else "anon"
-        job_stamp = _dt.now().strftime("%Y%m%dT%H%M%S")
-        job_artifacts_root = os.path.join(
-            output_dir, "fusion", f"{job_stamp}__{_job_short}"
+        job_artifacts_root = study_folder(
+            os.path.join(output_dir, "fusion"),
+            _dt.now().strftime("%Y%m%dT%H%M%S"),
+            ctx.job_id.replace("-", "")[:8] if ctx.job_id else "anon",
+            run_name,
         )
         os.makedirs(job_artifacts_root, exist_ok=True)
 
@@ -2732,7 +2333,6 @@ def run_fusion(
                 residualize_spline_df=int(residualize_spline_df),
                 residualize_spline_min_unique=int(residualize_spline_min_unique),
                 exposure_response_spline_df=int(exposure_response_spline_df),
-                search_scoring_method=search_scoring_method,
                 negative_control_columns=outcome_ncs,
                 comparator_columns=outcome_cmps,
                 weight_column=weight_column or None,
@@ -2796,13 +2396,9 @@ def run_fusion(
                 ctx.set_extra(gvi_progress=gvi_progress)
                 ctx.heartbeat()
 
-            def cancel_check():
-                # Every fusion stage polls this, so blocking here holds the
-                # run at a stage boundary; the Optuna study, caches, and
-                # ledger are untouched and a resume continues from there.
-                if hasattr(ctx, "wait_while_paused"):
-                    ctx.wait_while_paused()
-                return ctx.is_cancelled()
+            # Every fusion stage polls this, so a pause holds the run at a
+            # stage boundary and a resume continues from there.
+            cancel_check = _pausable_cancel(ctx)
 
             # Give the engine the same predicate so its inner loops (coverage
             # probe, Optuna study, reporting resamples) can answer a cancel
@@ -3066,63 +2662,14 @@ def run_fusion(
                         "Continuing with every channel.",
                     )
 
-            # Config fingerprint keys the per-job caches; ``suffix`` forces a
+            # The config hash keys the per-job caches; ``suffix`` forces a
             # fresh artifact namespace when the user opts out of resume.
             suffix = (
                 ""
                 if resume_existing_study
                 else datetime.now().strftime("%Y%m%dT%H%M%S")
             )
-            config_fp = _fusion_config_fingerprint(
-                buffer_meters=float(buffer_meters),
-                gvi_buffer_min_m=float(gvi_buffer_min_m),
-                gvi_buffer_max_m=float(gvi_buffer_max_m),
-                gvi_buffer_step_m=float(gvi_buffer_step_m),
-                ndvi_buffer_min_m=float(ndvi_buffer_min_m),
-                ndvi_buffer_max_m=float(ndvi_buffer_max_m),
-                ndvi_buffer_step_m=float(ndvi_buffer_step_m),
-                cgi_formula=cgi_formula,
-                covariate_columns=outcome_covs,
-                covariate_types=dict(covariate_types or {}),
-                whole_grid_scaling=bool(whole_grid_scaling),
-                cgi_grid_spacing_m=cgi_grid_spacing_m,
-                area_balanced_split=bool(area_balanced_split),
-                test_size=float(test_size),
-                spatial_split=bool(spatial_split),
-                spatial_block_size_m=spatial_block_size_m,
-                n_spatial_blocks=n_spatial_blocks,
-                spatial_adjust_method=_fingerprint_spelling(
-                    spatial_adjust_method, spatial_adjust_select, spatial_tune_method
-                ),
-                spatial_adjust_df=spatial_dfs,
-                spatial_adjust_eps_m=spatial_adjust_eps_m,
-                spatial_options={
-                    **_non_default_options(spatial_settings),
-                    **scale_settings,
-                    **{
-                        k: (",".join(map(str, v)) if isinstance(v, list) else v)
-                        for k, v in tune_options.items()
-                    },
-                },
-                residualize_options=(
-                    _non_default_options(spline_settings)
-                    if residualize_method == "spline"
-                    else None
-                ),
-                gvi_ladder_spacing=gvi_ladder_spacing,
-                gvi_ladder_rungs=int(gvi_ladder_rungs),
-                ndvi_ladder_spacing=ndvi_ladder_spacing,
-                ndvi_ladder_rungs=int(ndvi_ladder_rungs),
-                exposure_kernel=exposure_kernel,
-                exposure_radius_m=float(exposure_radius_m),
-                exposure_plateau_m=float(exposure_plateau_m),
-                exposure_sigma_m=float(exposure_sigma_m),
-                gvi_min_coverage=float(gvi_min_coverage),
-                drop_collinear_channels=bool(drop_collinear_channels),
-                categorical_missing=str(categorical_missing),
-                split_seed=int(split_seed),
-                spatial_split_mode=str(spatial_split_mode),
-            )
+            config_fp = run_config_record["config_hash"][:8]
 
             def _standalone_study_name(
                 ch: str,
@@ -3371,11 +2918,7 @@ def run_fusion(
                     composite_df,
                     os.path.join(
                         job_artifacts_root,
-                        (
-                            f"composite_entities__{_STUDY_NAME_UNSAFE.sub('_', label)}"
-                            if multi_outcome
-                            else "composite_entities"
-                        ),
+                        "composite_entities" + outcome_suffix(label, multi_outcome),
                     ),
                 )
                 output_paths.append(entity_table_path)
@@ -3535,18 +3078,23 @@ def run_fusion(
                     label=label,
                     log=_log_fusion,
                 )
-                ch_composite_path = os.path.join(
-                    job_artifacts_root, f"composite_greenery_{ch}.tif"
+                ch_composite_path = composite_path(
+                    job_artifacts_root, outcome_suffix(label, multi_outcome), ch
                 )
                 try:
-                    engine.generate_composite_greenery_map(
-                        output_path=ch_composite_path,
-                    )
-                    _log_fusion(
-                        "OK",
-                        f"[{label}] Standalone {ch}: composite TIFF written to "
-                        f"{ch_report_dir}.",
-                    )
+                    if write_composite_map:
+                        engine.generate_composite_greenery_map(
+                            output_path=ch_composite_path,
+                        )
+                        _log_fusion(
+                            "OK",
+                            f"[{label}] Standalone {ch}: composite TIFF written "
+                            f"to {ch_report_dir}.",
+                        )
+                    else:
+                        engine.write_composite_params(
+                            ch_composite_path.replace(".tif", "_params.json")
+                        )
                 except Exception as exc:
                     _log_fusion(
                         "WARN",
@@ -3800,23 +3348,32 @@ def run_fusion(
             stage(skey("reports"), RUNNING)
             ctx.progress(
                 value=prog_ledger(),
-                status_text=f"{prefix}Generating reports + composite GeoTIFF...",
+                status_text=(
+                    f"{prefix}Generating reports + composite GeoTIFF..."
+                    if write_composite_map
+                    else f"{prefix}Generating reports..."
+                ),
             )
             report_dir = os.path.join(job_artifacts_root, "study_results")
-            cgi_composite_path = os.path.join(
-                job_artifacts_root, "composite_greenery.tif"
+            cgi_composite_path = composite_path(
+                job_artifacts_root, outcome_suffix(label, multi_outcome)
             )
             averaged_params: dict | None = dict(headline_params)
             try:
-                # No master study to plot trials from — generate the composite
-                # TIFF directly from the discovery's winning params.
-                engine.generate_composite_greenery_map(
-                    output_path=cgi_composite_path,
-                )
-                _log_fusion(
-                    "OK",
-                    f"[{label}] Composite TIFF written to {job_artifacts_root}.",
-                )
+                # The composite's params file is written on every run; the map
+                # itself only when asked for (``write_composite_map``).
+                if write_composite_map:
+                    engine.generate_composite_greenery_map(
+                        output_path=cgi_composite_path,
+                    )
+                    _log_fusion(
+                        "OK",
+                        f"[{label}] Composite TIFF written to {job_artifacts_root}.",
+                    )
+                else:
+                    engine.write_composite_params(
+                        cgi_composite_path.replace(".tif", "_params.json")
+                    )
             except Exception as exc:
                 _log_fusion(
                     "WARN",
@@ -4107,36 +3664,37 @@ def run_fusion(
             # ────────────────────────────────────────────
             # Repeated held-out splits
             # ────────────────────────────────────────────
+            # The repeats and their null calibration re-split and refit
+            # with the same settings.
+            outer_split_kwargs = {
+                "test_size": test_size,
+                "spatial_split": bool(spatial_split),
+                "spatial_block_size_m": spatial_block_size_m,
+                "n_spatial_blocks": n_spatial_blocks,
+                "spatial_split_mode": str(spatial_split_mode),
+            }
+            outer_fit_kwargs = {
+                "forms": index_forms,
+                "sweep_splits": int(sweep_splits),
+                "draws": int(outer_posterior_draws or posterior_draws),
+                "warmup": int(
+                    outer_posterior_warmup or outer_posterior_draws or posterior_warmup
+                ),
+                "chains": int(outer_posterior_chains or posterior_chains),
+                "warm_start": bool(outer_warm_start),
+                "synergy_warm_start": bool(synergy_warm_start),
+                "radius_prior": str(radius_prior),
+                "seed": 42,
+                "cancel_callback": cancel_check,
+            }
             outer_bundle: dict | None = None
             if int(outer_splits) > 1 or scale_ladder:
                 outer_bundle = _run_outer_splits(
                     engine,
                     k_splits=int(outer_splits),
                     split_seed=int(split_seed),
-                    split_kwargs={
-                        "fusion_df": fusion_df,
-                        "test_size": test_size,
-                        "spatial_split": bool(spatial_split),
-                        "spatial_block_size_m": spatial_block_size_m,
-                        "n_spatial_blocks": n_spatial_blocks,
-                        "spatial_split_mode": str(spatial_split_mode),
-                    },
-                    fit_kwargs={
-                        "forms": index_forms,
-                        "sweep_splits": int(sweep_splits),
-                        "draws": int(outer_posterior_draws or posterior_draws),
-                        "warmup": int(
-                            outer_posterior_warmup
-                            or outer_posterior_draws
-                            or posterior_warmup
-                        ),
-                        "chains": int(outer_posterior_chains or posterior_chains),
-                        "warm_start": bool(outer_warm_start),
-                        "synergy_warm_start": bool(synergy_warm_start),
-                        "radius_prior": str(radius_prior),
-                        "seed": 42,
-                        "cancel_callback": cancel_check,
-                    },
+                    split_kwargs={"fusion_df": fusion_df, **outer_split_kwargs},
+                    fit_kwargs=outer_fit_kwargs,
                     headline_params=headline_params,
                     metric=objective_metric,
                     first_split={
@@ -4221,30 +3779,22 @@ def run_fusion(
                         ],
                         "outer_comparators": str(outer_comparators),
                         "specificity": specificity_report is not None,
-                    },
-                    split_kwargs={
-                        "test_size": test_size,
-                        "spatial_split": bool(spatial_split),
-                        "spatial_block_size_m": spatial_block_size_m,
-                        "n_spatial_blocks": n_spatial_blocks,
-                        "spatial_split_mode": str(spatial_split_mode),
-                    },
-                    fit_kwargs={
-                        "forms": index_forms,
-                        "sweep_splits": int(sweep_splits),
-                        "draws": int(outer_posterior_draws or posterior_draws),
-                        "warmup": int(
-                            outer_posterior_warmup
-                            or outer_posterior_draws
-                            or posterior_warmup
+                        # Only a run over pattern scales names one, so the
+                        # resume files of the others keep their fingerprint.
+                        **(
+                            {
+                                "primary_scale": (
+                                    "selected"
+                                    if selected_scale
+                                    else _outer.scale_text(spatial_scales[0])
+                                )
+                            }
+                            if selected_scale or spatial_scales
+                            else {}
                         ),
-                        "chains": int(outer_posterior_chains or posterior_chains),
-                        "warm_start": bool(outer_warm_start),
-                        "synergy_warm_start": bool(synergy_warm_start),
-                        "radius_prior": str(radius_prior),
-                        "seed": 42,
-                        "cancel_callback": cancel_check,
                     },
+                    split_kwargs=outer_split_kwargs,
+                    fit_kwargs=outer_fit_kwargs,
                     setup={
                         "config_hash": run_config_record.get("config_hash"),
                         "outcome": label,
@@ -4326,7 +3876,8 @@ def run_fusion(
                 ),
                 # Rows missing each covariate, and how many were dropped.
                 "covariate_missing": getattr(engine, "_covariate_missing_report", None),
-                "cgi_formula": cgi_formula,
+                # The formula of the swept form, which the composite uses.
+                "cgi_formula": engine.cgi_formula,
                 "config_hash": run_config_record["config_hash"],
                 # Distinct configurations scored on the held-out slice. A test
                 # set is a budget; this makes a spent one visible.
@@ -4335,7 +3886,10 @@ def run_fusion(
                 "outcome_label": target_feature or target_display_name,
                 "standalones": standalones_bundle,
                 "artifacts_dir": job_artifacts_root,
-                "composite_path": cgi_composite_path,
+                # ``None`` unless the map was asked for and written.
+                "composite_path": (
+                    cgi_composite_path if os.path.isfile(cgi_composite_path) else None
+                ),
                 "entity_table_path": entity_table_path,
                 "report_dir": report_dir,
                 # ``None`` when the collinearity check wasn't requested.

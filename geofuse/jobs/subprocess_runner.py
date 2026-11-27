@@ -1,22 +1,20 @@
-"""Subprocess scaffold and the per-engine child entry points.
+"""Subprocess scaffold and the child entry point.
 
 Every engine job runs in a fresh ``multiprocessing.spawn`` process. This module
 holds both halves of that arrangement, because they are one protocol:
 
 * the scaffold — the ``MSG_*`` message vocabulary, :class:`SubprocJobContext`
-  (the child's stand-in for ``JobContext``), stdout/stderr and engine-log
-  routing into the event queue, :func:`exit_with_parent`, and
+  (the context every runner is handed), stdout/stderr and engine-log routing
+  into the event queue, :func:`exit_with_parent`, and
   :func:`drain_events_until_done`, which the parent's watcher thread runs;
-* the child entry points — ``run_gvi_child``, ``run_gvi_column_child``,
-  ``run_gvi_merge_child``, ``run_ndvi_child``, ``run_ndvi_column_child``,
-  ``run_fusion_child`` — each a thin adapter that rebuilds the context in the
-  child and calls the matching runner while holding the job's resource slots
+* :func:`run_child`, which rebuilds the context in the child and calls the
+  job type's runner (:data:`RUNNERS`) while holding the job's resource slots
   (:mod:`geofuse.jobs.locks`), so GUI and command-line jobs share one set of
   limits.
 
-The entry points keep their engine imports *inside* the function body: this
-module is imported in every pre-aggregation worker (for ``exit_with_parent``),
-and those workers must not pay for torch or GDAL.
+``run_child`` imports the engines *inside* its body: this module is imported
+in every pre-aggregation worker (for ``exit_with_parent``), and those workers
+must not pay for torch or GDAL.
 """
 
 from __future__ import annotations
@@ -83,14 +81,12 @@ def exit_with_parent() -> None:
 
 
 class SubprocJobContext:
-    """Child-process stand-in for :class:`geofuse.persistence.job_executor.JobContext`.
+    """The handle a runner publishes progress through and checks for cancel.
 
-    Runner code in :mod:`geofuse.jobs.runners` doesn't care whether it's
-    talking to a real ``JobContext`` (parent process) or this one (child
-    process); both expose ``progress`` / ``heartbeat`` / ``set_extra`` /
-    ``is_cancelled``. The only difference is that this implementation pushes
-    every observable event onto a ``multiprocessing.Queue`` so a reader
-    thread on the parent side can apply them to the real ``JobStore``.
+    Runners in :mod:`geofuse.jobs.runners` call ``progress`` / ``heartbeat`` /
+    ``set_extra`` / ``update_stage_ledger`` / ``is_cancelled``; every event is
+    pushed onto a ``multiprocessing.Queue`` so a reader thread on the parent
+    side can apply it to the ``JobStore``.
     """
 
     def __init__(self, job_id, event_queue, cancel_event, pause_event=None) -> None:
@@ -374,6 +370,18 @@ def drain_events_until_done(
         # Unknown tags are silently ignored — forward-compatibility hook.
 
 
+#: The runner each job type calls in its child: (module, function).
+RUNNERS: dict[str, tuple[str, str]] = {
+    "gvi": ("geofuse.jobs.runners", "run_gvi"),
+    "gvi_column": ("geofuse.jobs.runners", "run_gvi_column"),
+    "gvi_merge": ("geofuse.jobs.gvi_shards", "run_gvi_merge"),
+    "ndvi": ("geofuse.jobs.runners", "run_ndvi"),
+    "ndvi_column": ("geofuse.jobs.runners", "run_ndvi_column"),
+    "fusion": ("geofuse.jobs.runners", "run_fusion"),
+    "cgi_map": ("geofuse.jobs.cgi_map", "run_cgi_map"),
+}
+
+
 def _run_held(job_type: str, ctx, event_queue, runner, **kwargs) -> None:
     """Run ``runner(ctx, **kwargs)`` holding ``job_type``'s resource slots,
     then report its outputs. A job cancelled while it waits reports none."""
@@ -389,360 +397,52 @@ def _run_held(job_type: str, ctx, event_queue, runner, **kwargs) -> None:
     event_queue.put((MSG_COMPLETE, list((result or {}).get("output_paths") or [])))
 
 
-def run_gvi_child(
+def run_child(
     job_id: str,
-    fname: str,
-    dataset_data: dict,
-    init_args: dict,
-    run_args: dict,
-    output_dir: str,
-    save_geotiff: bool,
-    save_geojson: bool,
-    save_gpkg: bool,
-    pano_cache_db_path: str,
-    event_queue,
-    cancel_event,
-    pause_event=None,
-) -> None:
-    """Entry point invoked by ``multiprocessing.Process(target=...)``.
-
-    Imports heavy dependencies (torch, gvi engine) lazily so module-level
-    import of this file stays cheap. Runs the standard
-    :func:`geofuse.jobs.runners.run_gvi` against a :class:`SubprocJobContext`
-    so all progress / log / completion events flow through ``event_queue``.
-    Errors are caught and turned into ``MSG_ERROR`` messages so the parent
-    can apply them to the JobStore.
-    """
-    try:
-        exit_with_parent()
-
-        # Route engine log lines into the parent queue *before* the runner
-        # imports anything that might cache a logger closure.
-        route_engine_logging_to_queue(job_id, event_queue)
-
-        # Lazy: keep these out of module import path. The child re-imports
-        # the modules under spawn anyway; doing it here makes failures more
-        # local and lets us send them up as MSG_ERROR.
-        from geofuse.jobs.runners import run_gvi
-        from geofuse.persistence.caches import PanoCache
-
-        # The parent's PanoCache instance can't cross process boundaries, but
-        # the SQLite file behind it can. Open a fresh cache on the same path
-        # — WAL mode handles cross-process concurrency safely.
-        pano_cache = PanoCache(pano_cache_db_path)
-        dataset_data["cache_ref"] = pano_cache
-
-        ctx = SubprocJobContext(job_id, event_queue, cancel_event, pause_event)
-        gpu_lock = threading.Lock()  # per-process; the parent's lock doesn't apply here
-
-        _run_held(
-            "gvi",
-            ctx,
-            event_queue,
-            run_gvi,
-            fname=fname,
-            dataset_data=dataset_data,
-            init_args=init_args,
-            run_args=run_args,
-            output_dir=output_dir,
-            save_geotiff=save_geotiff,
-            save_geojson=save_geojson,
-            save_gpkg=save_gpkg,
-            gpu_lock=gpu_lock,
-        )
-
-    except BaseException as exc:  # noqa: BLE001 — surface ANY failure to parent
-        try:
-            event_queue.put(
-                (MSG_ERROR, f"{type(exc).__name__}: {exc}", traceback.format_exc())
-            )
-        except Exception:
-            pass
-
-
-def run_gvi_column_child(
-    job_id: str,
-    fname: str,
-    dataset_data: dict,
-    date_column: str,
-    init_args: dict,
-    run_args: dict,
-    output_dir: str,
-    save_geotiff: bool,
-    save_geojson: bool,
-    save_gpkg: bool,
-    pano_cache_db_path: str,
-    event_queue,
-    cancel_event,
-    pause_event=None,
-) -> None:
-    """Entry point for the per-year GVI column job. See :func:`run_gvi_child`."""
-    try:
-        exit_with_parent()
-        route_engine_logging_to_queue(job_id, event_queue)
-
-        from geofuse.jobs.runners import run_gvi_column
-        from geofuse.persistence.caches import PanoCache
-
-        pano_cache = PanoCache(pano_cache_db_path)
-        dataset_data["cache_ref"] = pano_cache
-
-        ctx = SubprocJobContext(job_id, event_queue, cancel_event, pause_event)
-        gpu_lock = threading.Lock()
-
-        _run_held(
-            "gvi_column",
-            ctx,
-            event_queue,
-            run_gvi_column,
-            fname=fname,
-            dataset_data=dataset_data,
-            date_column=date_column,
-            init_args=init_args,
-            run_args=run_args,
-            output_dir=output_dir,
-            save_geotiff=save_geotiff,
-            save_geojson=save_geojson,
-            save_gpkg=save_gpkg,
-            gpu_lock=gpu_lock,
-        )
-
-    except BaseException as exc:  # noqa: BLE001 — surface ANY failure to parent
-        try:
-            event_queue.put(
-                (MSG_ERROR, f"{type(exc).__name__}: {exc}", traceback.format_exc())
-            )
-        except Exception:
-            pass
-
-
-def run_ndvi_child(
-    job_id: str,
-    fname: str,
-    dataset_data: dict,
-    start_date: str,
-    end_date: str,
-    cloud_pct: int,
-    resolution: int,
-    buffer_m: int,
-    output_name: str,
-    output_dir: str,
-    save_geotiff: bool,
-    save_geojson: bool,
-    save_gpkg: bool,
-    save_cluster_tiles: bool,
-    satellite: str,
-    coverage_rescue: bool,
-    event_queue,
-    cancel_event,
-    pause_event=None,
-    temporal_reducers=("median",),
-    water_mask=False,
-    cloud_handling="scene_filter",
-    reflectance="surface",
-    substitute_2012=False,
-    preset=None,
-    ee_project=None,
-    chains=None,
-) -> None:
-    """Subprocess entry point for ``run_ndvi`` (single date range).
-
-    Imports the engine + runner lazily so the child's spawn path stays as
-    light as possible. All progress / log / completion events flow through
-    ``event_queue``; failures land as ``MSG_ERROR`` so the parent can apply
-    them to the JobStore.
-    """
-    try:
-        exit_with_parent()
-        route_engine_logging_to_queue(job_id, event_queue)
-
-        from geofuse.jobs.runners import run_ndvi
-
-        ctx = SubprocJobContext(job_id, event_queue, cancel_event, pause_event)
-        _run_held(
-            "ndvi",
-            ctx,
-            event_queue,
-            run_ndvi,
-            fname=fname,
-            dataset_data=dataset_data,
-            start_date=start_date,
-            end_date=end_date,
-            cloud_pct=cloud_pct,
-            resolution=resolution,
-            buffer_m=buffer_m,
-            output_name=output_name,
-            output_dir=output_dir,
-            save_geotiff=save_geotiff,
-            save_geojson=save_geojson,
-            save_gpkg=save_gpkg,
-            save_cluster_tiles=save_cluster_tiles,
-            satellite=satellite,
-            coverage_rescue=coverage_rescue,
-            temporal_reducers=temporal_reducers,
-            water_mask=water_mask,
-            cloud_handling=cloud_handling,
-            reflectance=reflectance,
-            substitute_2012=substitute_2012,
-            preset=preset,
-            ee_project=ee_project,
-            chains=chains,
-        )
-
-    except BaseException as exc:  # noqa: BLE001
-        try:
-            event_queue.put(
-                (MSG_ERROR, f"{type(exc).__name__}: {exc}", traceback.format_exc())
-            )
-        except Exception:
-            pass
-
-
-def run_ndvi_column_child(
-    job_id: str,
-    fname: str,
-    dataset_data: dict,
-    date_column: str,
-    season_start_month: int,
-    season_end_month: int,
-    cloud_pct: int,
-    resolution: int,
-    buffer_m: int,
-    output_dir: str,
-    save_geotiff: bool,
-    save_geojson: bool,
-    save_gpkg: bool,
-    save_cluster_tiles: bool,
-    satellite: str,
-    coverage_rescue: bool,
-    event_queue,
-    cancel_event,
-    pause_event=None,
-    temporal_reducers=("median",),
-    water_mask=False,
-    cloud_handling="scene_filter",
-    reflectance="surface",
-    substitute_2012=False,
-    preset=None,
-    ee_project=None,
-    chains=None,
-) -> None:
-    """Subprocess entry point for ``run_ndvi_column`` (one raster per year)."""
-    try:
-        exit_with_parent()
-        route_engine_logging_to_queue(job_id, event_queue)
-
-        from geofuse.jobs.runners import run_ndvi_column
-
-        ctx = SubprocJobContext(job_id, event_queue, cancel_event, pause_event)
-        _run_held(
-            "ndvi_column",
-            ctx,
-            event_queue,
-            run_ndvi_column,
-            fname=fname,
-            dataset_data=dataset_data,
-            date_column=date_column,
-            season_start_month=season_start_month,
-            season_end_month=season_end_month,
-            cloud_pct=cloud_pct,
-            resolution=resolution,
-            buffer_m=buffer_m,
-            output_dir=output_dir,
-            save_geotiff=save_geotiff,
-            save_geojson=save_geojson,
-            save_gpkg=save_gpkg,
-            save_cluster_tiles=save_cluster_tiles,
-            satellite=satellite,
-            coverage_rescue=coverage_rescue,
-            temporal_reducers=temporal_reducers,
-            water_mask=water_mask,
-            cloud_handling=cloud_handling,
-            reflectance=reflectance,
-            substitute_2012=substitute_2012,
-            preset=preset,
-            ee_project=ee_project,
-            chains=chains,
-        )
-
-    except BaseException as exc:  # noqa: BLE001
-        try:
-            event_queue.put(
-                (MSG_ERROR, f"{type(exc).__name__}: {exc}", traceback.format_exc())
-            )
-        except Exception:
-            pass
-
-
-def run_fusion_child(
-    job_id: str,
+    job_type: str,
     run_kwargs: dict,
     event_queue,
     cancel_event,
     pause_event=None,
+    pano_cache_db_path: str | None = None,
 ) -> None:
     """Entry point invoked by ``multiprocessing.Process(target=...)``.
 
-    Reroutes engine logs + stdout/stderr into the per-job log, then runs the
-    standard :func:`geofuse.jobs.runners.run_fusion` against a
-    :class:`SubprocJobContext` so progress / stage-ledger / log / completion
-    events flow through ``event_queue``. The fusion engine class is imported by
-    the runner itself, so nothing unpicklable has to cross the spawn boundary —
-    ``run_kwargs`` is the JSON-persisted run config. Any failure is caught and
-    turned into an ``MSG_ERROR`` so the parent can apply it to the JobStore.
+    Routes engine logs and stdout / stderr into the event queue, rebuilds the
+    job context in the child and calls ``job_type``'s runner
+    (:data:`RUNNERS`) with ``run_kwargs`` while holding its resource slots. A
+    GVI job reopens the panorama cache from ``pano_cache_db_path`` (its
+    SQLite file is safe to share across processes) and gets its own GPU lock.
+    A fusion job releases its BLAS threads to its pools and asks for one CPU
+    device per posterior chain before anything starts JAX. Any failure is
+    sent as ``MSG_ERROR`` for the parent to apply to the job store.
     """
     try:
         exit_with_parent()
-
-        # Route engine log lines + stdout/stderr into the parent queue before
-        # the runner imports anything that might cache a logger closure.
         route_engine_logging_to_queue(job_id, event_queue)
 
-        # numpy has read the job's BLAS thread count; the pools this job
-        # starts pin their workers to one thread rather than inherit it.
-        import numpy  # noqa: F401
+        if job_type == "fusion":
+            import numpy  # noqa: F401
 
-        from geofuse.parallel import release_job_threads
+            from geofuse.bayesian_index import reserve_host_devices
+            from geofuse.parallel import release_job_threads
 
-        release_job_threads()
+            release_job_threads()
+            reserve_host_devices(int(run_kwargs.get("posterior_chains", 4)))
 
-        # One CPU device per posterior chain, requested before anything in this
-        # process starts JAX, so the chains run in parallel.
-        from geofuse.bayesian_index import reserve_host_devices
+        import importlib
 
-        reserve_host_devices(int(run_kwargs.get("posterior_chains", 4)))
+        module, name = RUNNERS[job_type]
+        runner = getattr(importlib.import_module(module), name)
 
-        from geofuse.jobs.runners import run_fusion
+        if pano_cache_db_path is not None:
+            from geofuse.persistence.caches import PanoCache
 
-        ctx = SubprocJobContext(job_id, event_queue, cancel_event, pause_event)
-        _run_held("fusion", ctx, event_queue, run_fusion, **run_kwargs)
-
-    except BaseException as exc:  # noqa: BLE001 — surface ANY failure to parent
-        try:
-            event_queue.put(
-                (MSG_ERROR, f"{type(exc).__name__}: {exc}", traceback.format_exc())
-            )
-        except Exception:
-            pass
-
-
-def run_gvi_merge_child(
-    job_id: str,
-    run_kwargs: dict,
-    event_queue,
-    cancel_event,
-    pause_event=None,
-) -> None:
-    """Entry point for the merge of a sharded GVI run (no resource slots: it
-    reads and writes files only)."""
-    try:
-        exit_with_parent()
-        route_engine_logging_to_queue(job_id, event_queue)
-
-        from geofuse.jobs.gvi_shards import run_gvi_merge
+            run_kwargs["dataset_data"]["cache_ref"] = PanoCache(pano_cache_db_path)
+            run_kwargs["gpu_lock"] = threading.Lock()
 
         ctx = SubprocJobContext(job_id, event_queue, cancel_event, pause_event)
-        _run_held("gvi_merge", ctx, event_queue, run_gvi_merge, **run_kwargs)
+        _run_held(job_type, ctx, event_queue, runner, **run_kwargs)
 
     except BaseException as exc:  # noqa: BLE001 — surface ANY failure to parent
         try:

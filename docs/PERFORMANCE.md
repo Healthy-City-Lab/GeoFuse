@@ -27,6 +27,7 @@ spatial smooth (radial functions per spatial cluster).
 | Null calibration: in-process nulls, compiled programs, pool size | 1.14× in-process | peak 13.4 GB → 10.1 GB (2 workers, 16 nulls) | identical null rows |
 | Spatial+ bootstrap (penalized smooths per site) | 55× under sustained load: 8.7 s → 0.81 s → 0.16 s per replicate (4 workers) | 0.77 GB per process, up to 4 workers | 2.6 × 10⁻¹⁶ on the interval ends; the workers' replicates equal the serial ones |
 | Scale profile of a basis run (AIC-NE / BIC-NE) | 6.5× sustained (30.7 s → 4.7 s), 11× from cold (29.6 s → 2.6 s) | — | 3 × 10⁻¹¹ on AIC / BIC of about 10⁴; identical choices |
+| Result previews in the GUI (NDVI / GVI rasters, study-area buffer, point layers) | raster 5.5× first draw, ~180× on a rerun; buffer 29× on a rerun | page 116 MB → 12 MB for a 6,000² raster | identical colours, masks and bounds below 2,048 pixels a side; above it a display-only coarsening, see §9 |
 
 Section 6 gives the time and memory of a whole study, alone and several at
 once.
@@ -174,8 +175,9 @@ the effect differed by at most 0.0006 (1.1 %) on the first fit and 0.00006
 0.006. All of these are within 1.1 Monte Carlo standard errors, which is how
 far two cold fits with different seeds differ. The largest R-hat stayed at or
 below 1.009, and the effective sample size at or above the cold fits'. A warm
-fit whose largest R-hat exceeds 1.01, or whose effective sample size per draw
-falls below 80 % of its source's, is refitted cold with a warning. Turning the
+fit whose largest R-hat exceeds 1.01, or whose effective sample size is below
+both 80 % of its source's (per draw) and 100 per chain, is refitted cold with a
+warning. Turning the
 warm starts off gives the earlier draws exactly.
 
 **The gradient itself.** At 15,000 entities the interaction columns cost about
@@ -333,7 +335,26 @@ is identical.
 
 ---
 
-## 9. How these figures were measured
+## 9. Result previews in the GUI
+
+The NDVI and GVI result inspectors and the settings maps rebuild their layers
+on every rerun of the tab. None of this touches an output file.
+
+| Change | Before | After | Largest difference |
+| --- | --- | --- | --- |
+| Raster preview: one nearest-neighbour warp from the file straight into an EPSG:3857 grid of at most 2,048 pixels a side (replaces a float64 copy of the full band warped at native resolution), coloured through the colormap's lookup table, cached per file by path, size and modification time; the opacity is applied by Leaflet only | 6.2 s per rerun, 116 MB page (6,000² float32 UTM raster) | 1.1 s first draw, 0.03 s per rerun, 12 MB page | none below the cap (every RGB value, mask and bound identical on 600² UTM and geographic rasters, three colormaps); above it each preview pixel is one source pixel instead of every one |
+| Study-area buffer on the GVI / NDVI settings maps cached by `geometry_sha256` (0.05 s) and buffer distance | 4.3 s on every settings edit (100,000 points, 300 m) | 0.15 s | the same footprint |
+| Point layers send lat / lon rounded to 6 decimals (about 0.1 m) | 4.0 MB page (100,000 points) | 2.5 MB | at most 5 × 10⁻⁷ degrees |
+
+The two preview images differ in one more way: the old image also carried the
+opacity in its alpha channel, so a slider set to 0.7 drew valid pixels at
+0.49. They are now drawn at the slider's value. The synthetic rasters are
+uniform random values with 5 % declared nodata, 3 % zeros and 2 % NaN, which
+compress worse than real NDVI, so real pages are smaller than these.
+
+---
+
+## 10. How these figures were measured
 
 Synthetic data only: 4,662 or 20,000 entities in 12 spatial clusters and three
 very small ones, 29 covariate columns (2 numeric, 9 categorical), a smooth

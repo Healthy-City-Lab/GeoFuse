@@ -260,7 +260,7 @@ class PageAnswerTests(unittest.TestCase):
     def test_doctor_warns_rather_than_fails(self):
         from geofuse.cli import account
 
-        with mock.patch.object(sv, "find_panorama", side_effect=self.PAGE):
+        with mock.patch.object(sv, "find_panorama_async", side_effect=self.PAGE):
             status, detail = account._probe_street_view()
         self.assertEqual(status, account.WARN)
         self.assertIn("temporary block", detail)

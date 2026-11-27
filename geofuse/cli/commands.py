@@ -226,31 +226,23 @@ def _resolve(state: StateDir, refs: list[str]) -> list[str]:
 
 
 def _fmt_progress(job) -> str:
-    st = job.status
-    if job.state in ("running",) or st.get("progress"):
-        return f"{100 * float(st.get('progress') or 0):3.0f}%"
+    if job.state == "running" or job.progress:
+        return f"{100 * job.progress:3.0f}%"
     return ""
 
 
 def _note(job) -> str:
-    st = job.status
-    if job.state in TERMINAL and st.get("error"):
-        return str(st["error"]).splitlines()[0][:70]
+    if job.state in TERMINAL and job.error:
+        return str(job.error).splitlines()[0][:70]
     if job.state == "completed":
-        return f"{len(st.get('outputs') or [])} output(s)"
+        return f"{len(job.output_paths)} output(s)"
     if job.state in TERMINAL:
         return ""
-    bracket = (st.get("extra") or {}).get("ndvi_tile_bracket")
-    text = st.get("text") or ""
-    if st.get("paused") and job.state in ACTIVE:
+    bracket = (job.status.get("extra") or {}).get("ndvi_tile_bracket")
+    text = job.status_text
+    if job.paused:
         text = f"paused · {text}" if text and text != "Held" else "paused"
     return (f"{bracket} " if bracket else "") + text[:70]
-
-
-def _shown_state(job) -> str:
-    if job.status.get("paused") and job.state in ACTIVE:
-        return "paused"
-    return job.state
 
 
 def _table(jobs) -> str:
@@ -261,7 +253,7 @@ def _table(jobs) -> str:
                 j.id,
                 str(j.spec.get("kind")),
                 j.name[:28],
-                _shown_state(j),
+                j.shown_state,
                 _fmt_progress(j),
                 _note(j),
             )
@@ -329,13 +321,11 @@ def show_plan(run, specs, *, as_json: bool = False) -> int:
 
 
 def _need_streetview_key(specs: list) -> None:
-    """Refuse GVI steps that download through the API when no key is stored."""
-    from geofuse.jobs.plans import NO_STREETVIEW_KEY
+    """Refuse steps that download street views through the API when no key is
+    stored."""
+    from geofuse.jobs.plans import NO_STREETVIEW_KEY, needs_streetview_key
 
-    gvi = ("gvi", "gvi_column", "gvi_merge")
-    if not any(
-        s.kind in gvi and s.settings.get("download_mode") == "api" for s in specs
-    ):
+    if not any(needs_streetview_key(s) for s in specs):
         return
     from geofuse import credentials
 
@@ -377,13 +367,13 @@ def _follow(state: StateDir, ids: list[str], stop: threading.Event) -> None:
             job = state.job(job_id)
             if job is None:
                 continue
-            tenths = int(10 * (job.status.get("progress") or 0))
-            key = (_shown_state(job), _note(job), tenths)
+            tenths = int(10 * job.progress)
+            key = (job.shown_state, _note(job), tenths)
             if last.get(job_id) != key:
                 last[job_id] = key
                 stamp = time.strftime("%H:%M:%S")
                 print(
-                    f"{stamp}  {job_id}  {job.name[:24]:24s}  {_shown_state(job):10s}"
+                    f"{stamp}  {job_id}  {job.name[:24]:24s}  {job.shown_state:10s}"
                     f"  {_fmt_progress(job):4s}  {_note(job)}",
                     flush=True,
                 )
@@ -810,7 +800,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_action = actions.add_parser
     actions.add_parser = lambda name, **kw: add_action(name, parents=[common], **kw)
     t = actions.add_parser("template", help="print a commented run file")
-    t.add_argument("kind", choices=["pipeline", "ndvi", "gvi", "fusion"])
+    t.add_argument("kind", choices=["pipeline", "ndvi", "gvi", "fusion", "cgi_map"])
     t.add_argument("-o", "--output", help="write it to this file")
     v = actions.add_parser("validate", help="check a run file without running it")
     _add_run_args(v)

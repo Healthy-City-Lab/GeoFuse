@@ -122,7 +122,7 @@ def generate_raster_grid(gdf_4326, spacing_meters):
     }
 
 
-def _anchored_cells_inside(
+def anchored_cells_inside(
     poly,
     x0: float,
     y0: float,
@@ -267,7 +267,7 @@ def generate_clustered_grid(
         if local_width == 0 or local_height == 0:
             continue
 
-        hit_rows, hit_cols, hit_x, hit_y = _anchored_cells_inside(
+        hit_rows, hit_cols, hit_x, hit_y = anchored_cells_inside(
             poly, x0, y0, step_m, col_min, col_max, row_min, row_max
         )
 

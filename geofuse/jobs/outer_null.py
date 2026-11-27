@@ -210,7 +210,7 @@ def group_warning(record: dict) -> str | None:
 _WORKER: dict = {}
 
 
-def _worker_setup(state: "dict | str") -> None:
+def _worker_setup(state: dict | str) -> None:
     """A null worker's state: the live engine in the job's process, else the
     pickled copy at ``state``, its own searches kept to one process."""
     _WORKER.clear()
@@ -344,8 +344,9 @@ def _null_report(kind: str, index: int, values: np.ndarray) -> dict:
             "corrected_t": e["corrected_t"],
             "corrected_p": e["corrected_p"],
         }
-        for e in _outer.summarise(rows)
+        for e in _outer.summarise(rows, primary_scale=rule.get("primary_scale"))
         if e.get("alternative")
+        and e.get("spatial_scale_m") in (None, rule.get("primary_scale"))
     ]
     return {
         "kind": kind,
@@ -404,7 +405,7 @@ def _hit(entry: dict) -> bool:
     return p is not None and p < _no.NULL_ALPHA
 
 
-def _headline(record: dict) -> "dict | None":
+def _headline(record: dict) -> dict | None:
     return next(
         (
             e
@@ -442,16 +443,19 @@ def null_summary(
     records: list[dict],
     observed: list[dict],
     decisions: dict[str, str],
+    primary_scale: str | None = None,
 ) -> list[dict]:
     """``null_summary.csv``: per kind and tested quantity, the rate of
     corrected p below 5 % with its Clopper–Pearson interval, the share of
     nulls with a positive median, the real outcome's corrected p and its
     place among the nulls' (``calibrated_p`` = (1 + nulls at or below it) /
-    (1 + nulls)), and on the headline row the sequential rule's decision."""
+    (1 + nulls)), and on the headline row the sequential rule's decision.
+    In a run over pattern scales the observed rows are those of
+    ``primary_scale`` (the scale label of its Holm families), as in the nulls."""
     real = {
         (e["quantity"], e["exposure"], e.get("control")): e.get("corrected_p")
         for e in observed
-        if e.get("alternative") and e.get("spatial_scale_m") is None
+        if e.get("alternative") and e.get("spatial_scale_m") in (None, primary_scale)
     }
     groups: dict[tuple, list[dict]] = {}
     for rec in records:
@@ -728,7 +732,9 @@ def run(
         "stop": dict(stop) or None,
         "records": records,
         "rows": null_rows(records),
-        "summary": null_summary(records, observed, decisions),
+        "summary": null_summary(
+            records, observed, decisions, rule.get("primary_scale")
+        ),
         "variogram": variogram,
         "decisions": decisions,
         "complete": complete

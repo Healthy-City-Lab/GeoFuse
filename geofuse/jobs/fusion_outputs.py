@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 import numpy as np
@@ -32,6 +33,56 @@ from .outer_splits import (
 from .stage_ledger import StageLedger
 
 _log_fusion = get_logger("FUSION")
+
+# ────────────────────────────────────────────────────────────────────
+# Names of a run's folder and of its per-outcome files
+# ────────────────────────────────────────────────────────────────────
+
+#: Characters a file or folder name built from a label may not hold.
+UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
+_STUDY_FOLDER = re.compile(r"^\d{8}T\d{6}__[A-Za-z0-9]+__(?P<name>.+)$")
+
+
+def outcome_suffix(label: str | None, multi: bool) -> str:
+    """``__<label>`` on the files of one outcome of a multi-outcome run, else
+    nothing."""
+    return f"__{UNSAFE_NAME.sub('_', str(label))}" if multi else ""
+
+
+def composite_path(root: str, suffix: str = "", channel: str | None = None) -> str:
+    """``composite_greenery[_<channel>][__<outcome>].tif`` in ``root``: the
+    CGI's map, or a standalone channel's; its parameters are the same name
+    ending ``_params.json``."""
+    name = "composite_greenery" + (f"_{channel}" if channel else "") + suffix
+    return os.path.join(root, f"{name}.tif")
+
+
+def study_folder(fusion_dir: str, stamp: str, job: str, name: str | None) -> str:
+    """A run's own folder, ``<stamp>__<job>[__<name>]`` in ``fusion_dir``;
+    ``name`` (the job's name) lets :func:`latest_study` find it."""
+    tail = f"__{UNSAFE_NAME.sub('_', name)}" if name else ""
+    return os.path.join(fusion_dir, f"{stamp}__{job}{tail}")
+
+
+def latest_study(fusion_dir: str, name: str) -> str | None:
+    """The newest finished run named ``name`` in ``fusion_dir`` (its folder
+    holds ``results_bundle.json``), or ``None``."""
+    want = UNSAFE_NAME.sub("_", name)
+    try:
+        entries = sorted(os.listdir(fusion_dir), reverse=True)
+    except OSError:
+        return None
+    for entry in entries:
+        m = _STUDY_FOLDER.match(entry)
+        folder = os.path.join(fusion_dir, entry)
+        if (
+            m
+            and m["name"] == want
+            and os.path.isfile(os.path.join(folder, "results_bundle.json"))
+        ):
+            return folder
+    return None
+
 
 _FUSION_STAGE_STEPS: tuple[tuple[str, str], ...] = (
     ("load_target", "Load target"),
@@ -873,6 +924,7 @@ def _write_fusion_outputs(
                     "rhat_max",
                     "ess_min",
                     "divergences",
+                    "sampler",
                     "converged",
                     "holdout_gain",
                     "null_calibration",
@@ -1287,6 +1339,7 @@ def _posterior_summary(params: dict) -> dict:
         "warm_start": post.get("warm_start"),
         "spatial_tuning": g("__spatial_tuning__"),
         "divergences": post.get("divergences"),
+        "sampler": post.get("sampler"),
         "converged": post.get("converged"),
         # The grid axes the posterior estimated rather than the sweep picked.
         "radius_kernel": post.get("radius_kernel"),

@@ -38,7 +38,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 import zlib
 from dataclasses import asdict, dataclass
 
@@ -145,16 +144,6 @@ def _seed(seed: int, name: str, pr2: float, rep: int) -> int:
         [int(seed), zlib.crc32(name.encode()), int(round(pr2 * 1e7)), int(rep)]
     )
     return int(seq.generate_state(1)[0] % (2**31 - 1))
-
-
-def _write_memmap(arr) -> str:
-    fd, path = tempfile.mkstemp(suffix=".geofuse-plasmode")
-    os.close(fd)
-    mm = np.memmap(path, dtype=np.float64, mode="w+", shape=arr.shape)
-    mm[:] = arr
-    mm.flush()
-    del mm
-    return path
 
 
 def _replicate(task) -> dict:
@@ -414,11 +403,11 @@ def plasmode_recovery(
         if bi.eligible_forms(forms, n_channels) != ("linear",)
         else None
     )
-    paths = [_write_memmap(X)]
+    paths = [bi._write_memmap(X, ".geofuse-plasmode")]
     try:
         cov_path = None
         if cov is not None:
-            paths.append(_write_memmap(cov))
+            paths.append(bi._write_memmap(cov, ".geofuse-plasmode"))
             cov_path = paths[1]
         tasks = []
         for truth in truths:

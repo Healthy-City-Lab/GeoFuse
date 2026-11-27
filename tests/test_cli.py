@@ -123,7 +123,7 @@ class PlanAndConfigTests(_Case):
         self.assertIn("matches no step", err)
 
     def test_templates_are_valid_run_files(self):
-        for kind in ("pipeline", "ndvi", "gvi", "fusion"):
+        for kind in ("pipeline", "ndvi", "gvi", "fusion", "cgi_map"):
             text = template(kind)
             doc = tomllib.loads(text)
             run = runfile.from_document(doc, base_dir=self.dir)

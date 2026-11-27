@@ -47,6 +47,18 @@ NO_STREETVIEW_KEY = (
 )
 
 
+def needs_streetview_key(spec: JobSpec) -> bool:
+    """Whether ``spec`` downloads street views through the API: a GVI job in
+    ``api`` mode, or a CGI map job in ``api`` mode with a GVI to download."""
+    if spec.kind in ("gvi", "gvi_column", "gvi_merge"):
+        return spec.settings["download_mode"] == "api"
+    return (
+        spec.kind == "cgi_map"
+        and spec.settings["gvi_download_mode"] == "api"
+        and None in spec.options["gvi"].values()
+    )
+
+
 class PlanError(ValueError):
     """A run file whose jobs cannot be laid out, with the reason."""
 
@@ -564,6 +576,105 @@ def _expand_fusion(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[Jo
     ]
 
 
+def _cgi_map_files(step: _rf.Step, key: str, by_step: dict[str, list[JobSpec]]):
+    """``{year: file or None}`` of one channel of a CGI map step (``""`` is
+    the year of a map without years); ``None`` marks a year to download."""
+    years = step.inputs["years"] or [""]
+    source = step.inputs[key]
+    if source is None:
+        return dict.fromkeys(years)
+    per_year = bool(step.inputs["years"])
+    if isinstance(source, _rf.Reference):
+        files = _reference_files(source, by_step, per_year)
+    else:
+        files = source
+        _require_files(
+            list(files.values())
+            if isinstance(files, dict)
+            else files if isinstance(files, list) else [files]
+        )
+    if not per_year:
+        return {"": files}
+    if isinstance(files, str):
+        return dict.fromkeys(years, files)
+    if isinstance(files, list):
+        files = {y: p for p, y in _rf.match_years_to_filenames(files, years).items()}
+    files = {str(k): v for k, v in files.items()}
+    missing = [y for y in years if y not in files]
+    if missing and not step.settings["download"]:
+        raise PlanError(
+            f"no {key.upper()} file for {', '.join(missing)}; give one or set "
+            "download = true."
+        )
+    return {y: files.get(y) for y in years}
+
+
+def _expand_cgi_map(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[JobSpec]:
+    from geofuse import cgi_generator
+
+    i = step.inputs
+    _require_files([i["area"]])
+    study = None
+    if isinstance(i["study"], _rf.Reference):
+        # The fusion step has not run yet: the job reads the formula of its
+        # newest finished run when it starts.
+        fusion = by_step[i["study"].key][0]
+        outcomes = fusion.options["outcomes"] if fusion.options["vector"] else []
+        if len(outcomes) > 1 and i["outcome"] not in outcomes:
+            raise PlanError(
+                f"{i['study']} fits several outcomes; name one of {outcomes} "
+                "with 'outcome'."
+            )
+        study = {
+            "fusion_dir": fusion.outputs["folder"],
+            "name": i["study"].step,
+            "outcome": i["outcome"] if len(outcomes) > 1 else None,
+            "source": str(i["study"]),
+        }
+        formula = None
+    else:
+        try:
+            formula = cgi_generator.load_formula(
+                i["study"] or i["formula"], i["outcome"]
+            )
+        except cgi_generator.CgiMapError as exc:
+            raise PlanError(str(exc)) from None
+        if not (step.settings["map_resolution_m"] or formula.grid_spacing_m):
+            raise PlanError(
+                "give map_resolution_m (the formula records no grid spacing)."
+            )
+    folder = os.path.join(step.output_dir, "cgi_map")
+    years = i["years"] or [""]
+    maps = {}
+    for y in years:
+        stem = f"{step.name}_{y}" if y else step.name
+        maps[y] = os.path.join(folder, f"{stem}_cgi.tif")
+    return [
+        JobSpec(
+            step=step.key,
+            kind="cgi_map",
+            name=step.name,
+            output_dir=step.output_dir,
+            sources=[i["area"]],
+            merged=False,
+            group=None,
+            options={
+                "area": i["area"],
+                "formula": asdict(formula) if formula else None,
+                "study": study,
+                "maps": maps,
+                "ndvi": _cgi_map_files(step, "ndvi", by_step),
+                "gvi": _cgi_map_files(step, "gvi", by_step),
+            },
+            settings=dict(step.settings),
+            preset=None,
+            depends_on=list(step.depends_on),
+            resources=list(RESOURCES["cgi_map"]),
+            outputs={"folder": folder, "maps": maps},
+        )
+    ]
+
+
 def _physical_memory() -> int:
     from geofuse.parallel import physical_memory_bytes
 
@@ -573,7 +684,7 @@ def _physical_memory() -> int:
 def job_group(spec: JobSpec) -> str:
     if spec.kind in ("gvi", "gvi_column"):
         return "gpu"
-    return "fusion" if spec.kind == "fusion" else "light"
+    return "fusion" if spec.kind in ("fusion", "cgi_map") else "light"
 
 
 def levels(specs: Sequence[JobSpec]) -> list[int]:
@@ -600,6 +711,8 @@ def expand(run: _rf.RunFile, *, today: date | None = None) -> list[JobSpec]:
                 jobs = _expand_ndvi(step, today)
             elif step.engine == "gvi":
                 jobs = _expand_gvi(step, today)
+            elif step.engine == "cgi_map":
+                jobs = _expand_cgi_map(step, by_step)
             else:
                 jobs = _expand_fusion(step, by_step)
         except PlanError as exc:
@@ -660,11 +773,13 @@ def _merge_params(spec: JobSpec, fname: str) -> dict:
     }
 
 
-def _build_ndvi(spec: JobSpec, ee_project: str | None = None) -> Submission:
+def _build_ndvi(
+    spec: JobSpec, ee_project: str | None = None, loaded: tuple | None = None
+) -> Submission:
     from geofuse.vector_io import file_size_mtime_fingerprint, geometry_sha256
 
     s, o = spec.settings, spec.options
-    fname, raw, _ = _load_unit(spec)
+    fname, raw, _ = loaded or _load_unit(spec)
     ds_path = None if spec.merged else spec.sources[0]
     stats_key, chains_key = _NDVI_MODE_SETTINGS[o["mode"]]
     options = {
@@ -764,12 +879,17 @@ def _build_ndvi(spec: JobSpec, ee_project: str | None = None) -> Submission:
 
 
 def _build_gvi(
-    spec: JobSpec, *, model_path: str, api_key: str | None, pano_cache_db_path: str
+    spec: JobSpec,
+    *,
+    model_path: str,
+    api_key: str | None,
+    pano_cache_db_path: str,
+    loaded: tuple | None = None,
 ) -> Submission:
     from geofuse.vector_io import file_size_mtime_fingerprint, geometry_sha256
 
     s, o = spec.settings, spec.options
-    fname, raw, polygon = _load_unit(spec)
+    fname, raw, polygon = loaded or _load_unit(spec)
     gtype = "poly" if polygon else "point"
     if spec.merged:
         out_fname = f"{sanitize_name_for_file(spec.group)}.gpkg"
@@ -907,8 +1027,6 @@ def fusion_run_config(spec: JobSpec) -> dict[str, Any]:
 
     s, o = spec.settings, spec.options
     vector, polygon = o["vector"], o["polygon"]
-    # A spec recorded before the select setting existed has no
-    # ``spatial_adjust_select``: its method is mapped to what it computed.
     adjust, select = _settings.spatial_method_pair(
         s["spatial_adjust_method"] if vector else "none",
         s.get("spatial_adjust_select"),
@@ -968,7 +1086,6 @@ def fusion_run_config(spec: JobSpec) -> dict[str, Any]:
         "residualize_spline_df": int(s["residualize_spline_df"]),
         "residualize_spline_min_unique": int(s["residualize_spline_min_unique"]),
         "exposure_response_spline_df": int(s["exposure_response_spline_df"]),
-        "search_scoring_method": s["search_scoring_method"],
         "ndvi_start_date": _FUSION_NDVI_WINDOW[0],
         "ndvi_end_date": _FUSION_NDVI_WINDOW[1],
         "ndvi_project_id": None,
@@ -1010,6 +1127,7 @@ def fusion_run_config(spec: JobSpec) -> dict[str, Any]:
         "exposure_plateau_m": float(s["exposure_plateau_m"]),
         "exposure_sigma_m": float(s["exposure_sigma_m"]),
         "whole_grid_scaling": bool(s["whole_grid_scaling"]) if vector else True,
+        "write_composite_map": bool(s.get("write_composite_map", False)),
         "area_balanced_split": bool(s["area_balanced_split"]) if polygon else False,
         "spatial_adjust_method": adjust,
         # Always a value: the runner reads a missing one as a job recorded
@@ -1218,6 +1336,9 @@ def _build_fusion(spec: JobSpec) -> Submission:
         "target_layer": o["layer"] if vector else None,
         "target_cleanup_dir": None,
         "target_cleanup_file": None,
+        # A run file's step name, which ``@fusion.STEP`` finds; the tab's
+        # runs are named after their target.
+        "run_name": spec.step.partition(".")[2] or spec.name,
         "veg_path": veg_path,
         "ndvi_path": ndvi_path,
         "output_dir": spec.output_dir,
@@ -1234,6 +1355,43 @@ def _build_fusion(spec: JobSpec) -> Submission:
     )
 
 
+def _build_cgi_map(
+    spec: JobSpec,
+    *,
+    model_path: str,
+    api_key: str | None,
+    pano_cache_db_path: str,
+    ee_project: str | None,
+) -> Submission:
+    o, s = spec.options, spec.settings
+    f = o["formula"]
+    kwargs = {
+        "name": spec.name,
+        "area_path": o["area"],
+        "formula": f,
+        "study": o["study"],
+        "maps": o["maps"],
+        "ndvi": o["ndvi"],
+        "gvi": o["gvi"],
+        "settings": dict(s),
+        "model_path": model_path,
+        "api_key": api_key,
+        "pano_cache_db_path": pano_cache_db_path,
+        "ee_project": ee_project,
+    }
+    params = {
+        "area_path": o["area"],
+        "formula_source": f["source"] if f else o["study"]["source"],
+        "formula": f["name"] if f else None,
+        "has_api_key": api_key is not None,
+        "maps": o["maps"],
+        "ndvi": o["ndvi"],
+        "gvi": o["gvi"],
+        **s,
+    }
+    return Submission("cgi_map", spec.name, params, "submit_cgi_map_subprocess", kwargs)
+
+
 def build(
     spec: JobSpec,
     *,
@@ -1241,29 +1399,44 @@ def build(
     api_key: str | None = None,
     pano_cache_db_path: str | None = None,
     ee_project: str | None = None,
+    loaded: tuple | None = None,
 ) -> Submission:
-    """The record and executor call the tab would make for ``spec``.
+    """The job record and executor call for ``spec``.
 
     ``api_key`` is the Street View key for an ``api`` download (never part of
     a spec); ``model_path`` defaults to the repository's segmentation model;
     ``ee_project`` is the Earth Engine project NDVI jobs initialise with
     (passed to the executor only when set, as the tab never sets one).
+    ``loaded`` is an NDVI or GVI unit's ``(fname, raw, polygon)`` when the
+    caller already holds it (the tabs), so the files are not read again.
     """
     if spec.kind in ("ndvi", "ndvi_column"):
-        return _build_ndvi(spec, ee_project)
+        return _build_ndvi(spec, ee_project, loaded)
+    key = api_key if needs_streetview_key(spec) else None
+    if needs_streetview_key(spec) and not key:
+        raise PlanError(NO_STREETVIEW_KEY)
     if spec.kind in ("gvi", "gvi_column", "gvi_merge"):
         from geofuse.persistence.caches import pano_db
 
-        key = api_key if spec.settings["download_mode"] == "api" else None
-        if spec.settings["download_mode"] == "api" and not key:
-            raise PlanError(NO_STREETVIEW_KEY)
         builder = _build_gvi_merge if spec.kind == "gvi_merge" else _build_gvi
+        kwargs = {"loaded": loaded} if spec.kind != "gvi_merge" else {}
         return builder(
             spec,
             model_path=model_path or DEFAULT_MODEL_PATH,
             api_key=key,
             pano_cache_db_path=pano_cache_db_path or pano_db(),
+            **kwargs,
         )
     if spec.kind == "fusion":
         return _build_fusion(spec)
+    if spec.kind == "cgi_map":
+        from geofuse.persistence.caches import pano_db
+
+        return _build_cgi_map(
+            spec,
+            model_path=model_path or DEFAULT_MODEL_PATH,
+            api_key=key,
+            pano_cache_db_path=pano_cache_db_path or pano_db(),
+            ee_project=ee_project,
+        )
     raise PlanError(f"Unknown job kind {spec.kind!r}.")

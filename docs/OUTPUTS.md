@@ -96,16 +96,36 @@ root, one JSON file each (`"format": "geofuse-preset"`); built-ins ship inside
 
 ---
 
+## CGI map outputs
+
+```text
+output_results/cgi_map/
+├── <name>_cgi.tif              the map (float32, NaN outside the area), one band
+├── <name>_cgi.json             formula, sources, grid, coverage, value range
+├── <name>_<year>_cgi.tif       one per year, when years are given
+├── <name>_<year>_cgi.json
+└── <name>_inputs/              NDVI / GVI files downloaded for the map's years
+```
+
+The map's CRS is the planar CRS chosen for the area; cells are anchored at its
+origin with the map resolution. The GeoTIFF stores exact band statistics and
+overviews. In the sidecar, `coverage.channels.<channel>.share` is the share of
+cells with data within the channel's radius, `ndvi_extent_share` the share of
+the area grown by the NDVI radius inside the NDVI raster, and
+`gvi_samples_in_reach` the street-view samples within the GVI radius of the
+area.
+
 ## Fusion outputs
 
 Each run writes to its own timestamped folder, so reruns never overwrite earlier
-results.
+results. The folder ends with the run's name: its step name in a run file
+(which `study = "@fusion.STEP"` finds), the target's file name otherwise.
 
 ```text
-output_results/fusion/<YYYYMMDDTHHMMSS>__<short_job_id>/
-├── composite_greenery.tif              composite raster at the discovered params
-├── composite_greenery_params.json      discovered params + provenance
-├── composite_greenery_<channel>.tif    one per standalone channel, if enabled
+output_results/fusion/<YYYYMMDDTHHMMSS>__<short_job_id>__<name>/
+├── composite_greenery.tif              composite raster, with write_composite_map
+├── composite_greenery_params.json      discovered params + provenance, every run
+├── composite_greenery_<channel>.tif    per standalone channel, with write_composite_map
 ├── composite_entities.gpkg             one row per target entity: channels + CGI
 ├── results_bundle.json                 everything the results panel needs
 └── study_results/
@@ -142,7 +162,9 @@ output_results/fusion/<YYYYMMDDTHHMMSS>__<short_job_id>/
     └── standalone_<channel>/           per-standalone artifacts
 ```
 
-Multi-outcome runs suffix each basename with `__<outcome>`. `run_config.json`
+Multi-outcome runs suffix each basename with `__<outcome>`, the composite files
+and `composite_entities` included (`composite_greenery__<outcome>.tif`,
+`composite_greenery_<channel>__<outcome>_params.json`). `run_config.json`
 seeds the setup form when a job is re-run.
 
 ### Reading the results
@@ -175,7 +197,10 @@ headline values are empty when the held-out rows could not be scored.
 
 **`converged`** in each study's `discovery` block of `results_summary.json` is
 false when the posterior's largest R-hat exceeds 1.05; its weights, radii and
-intervals are then not reliable, and the job log says so.
+intervals are then not reliable, and the job log says so. **`sampler`** next
+to it holds `leapfrog_mean` and `leapfrog_max` (gradient evaluations per
+draw), `depth_cap_share` (draws that stopped at the tree-depth cap of 1023
+steps) and `step_size`; the log prints them after each fit.
 
 **`spatial_split`** in `results_summary.json` records the spatial blocks the
 held-out split used: `block_size_m`, the `rule` that set it (`given`,
@@ -287,9 +312,7 @@ raw channel values (and, for synergy, of their pair and triple geometric
 means), so the composite, `composite_greenery.tif` (unless scaled to [0, 1])
 and the per-IQR effect in `exposure_response.csv` are in the channels' own
 units. The posterior's influence shares, on standardised terms, are in
-`discovery.csv`. Results saved by earlier versions carry `<channel>_center` /
-`<channel>_scale` (and, for synergy, powers) and rebuild through the formulas
-they were fitted with.
+`discovery.csv`.
 
 **`discovery.csv`** has one row per weight. `radius_m` and `aggregator` are the
 posterior's projection onto one cell per channel, which is the cell the
@@ -317,8 +340,10 @@ processes held during it (the commit charge on Windows), and
 breakdown.
 
 **`results_summary.json` records a `config_hash` and a `test_reads` count.** The
-hash identifies the configuration that produced the result, so a pre-registered
-analysis can be shown to be the one that ran. `test_reads` counts distinct
+hash identifies the configuration that produced the result (every setting in
+`run_config.json` but the null calibration's worker count), and its first 8 characters name the job's search caches
+under `fusion_cache/`, so a rerun of the same configuration resumes from them.
+`test_reads` counts distinct
 configurations scored on the held-out slice; a large number means the headline
 p-value is optimistic by roughly that many comparisons.
 
@@ -414,7 +439,10 @@ model), `k_ks` (the first zero crossing of the pointwise median of loess
 curves, span 0.1, of each sampled row's smoother weights against distance) and
 `k_rk` (the median over sampled rows of the first distance with a negative
 weight; Rainey & Keller 2024), with `n_sampled` (at most 1,000 rows) and
-`clusters`. Distances are taken within each row's cluster.
+`clusters`. Distances are taken within each row's cluster. Rows may share a
+location (distance 0). When `k̂` cannot be computed, `k_ks` and `k_rk` are
+empty and `error` gives the reason; `k_ks` is also empty, without `error`,
+when the median curve never turns negative.
 
 **`weighted.csv`** appears with the job setting `weight_column`. It holds
 the first split's held-out results weighted by that column, in the
@@ -509,10 +537,7 @@ number of radial functions per spatial cluster, `0` for the cluster levels
 and linear trends alone, and `none` when the criterion kept no smooth. In
 `specificity_contrast.csv` two smooths are in play, so a row has either
 `spatial_df_cgi` / `spatial_df_exposure` (exposure rule) or
-`spatial_df_target` / `spatial_df_control` (outcome rule). Runs made before
-the methods were renamed say `ks_aic` (now `basis` with `df_outcome_ic`) or
-`spatial_plus` (now `basis` with `df_exposure_ic`, or `fixed_scale` with a
-pattern scale). `outer_summary.csv` names the
+`spatial_df_target` / `spatial_df_control` (outcome rule). `outer_summary.csv` names the
 `spatial_method`, and `results_summary.json` keeps a `spatial_adjustment`
 record on each slope. A slope row also carries `spatial_at_cap`, true when the
 largest candidate size won (a larger smooth might fit better), and its record

@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from geofuse.bayesian_index import clopper_pearson  # noqa: F401  (re-exported)
+
 #: Null kinds a run may ask for; ``both`` runs each.
 NULL_KINDS = ("spatial", "free", "both")
 
@@ -69,7 +71,7 @@ def null_seed(seed: int, kind: str, index: int) -> np.random.Generator:
 
 
 def free_null(
-    y: np.ndarray, rng: np.random.Generator, strata: "np.ndarray | None" = None
+    y: np.ndarray, rng: np.random.Generator, strata: np.ndarray | None = None
 ) -> np.ndarray:
     """``y`` permuted over entities, within each stratum when given."""
     y = np.asarray(y, dtype=np.float64)
@@ -96,7 +98,7 @@ def variogram_pairs(
     xy: np.ndarray,
     rng: np.random.Generator,
     *,
-    bins_m: "tuple[float, ...]" = VARIOGRAM_BINS_M,
+    bins_m: tuple[float, ...] = VARIOGRAM_BINS_M,
     anchors: int = PAIR_ANCHORS,
     cap: int = PAIR_CAP,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -153,11 +155,11 @@ class SpatialNull:
         self,
         y: np.ndarray,
         xy: np.ndarray,
-        groups: "np.ndarray | None" = None,
+        groups: np.ndarray | None = None,
         *,
         seed: int = 0,
-        bins_m: "tuple[float, ...]" = VARIOGRAM_BINS_M,
-        k_grid: "tuple[int, ...]" = K_GRID,
+        bins_m: tuple[float, ...] = VARIOGRAM_BINS_M,
+        k_grid: tuple[int, ...] = K_GRID,
         anchors: int = PAIR_ANCHORS,
         cap: int = PAIR_CAP,
     ):
@@ -252,7 +254,7 @@ class SpatialNull:
             "variogram": variogram(z, self.i, self.j, self.b, self.n_bins),
         }
 
-    def match_table(self, surrogates: "list[np.ndarray]") -> list[dict]:
+    def match_table(self, surrogates: list[np.ndarray]) -> list[dict]:
         """The deviations' variogram next to the surrogates' median and 5–95 %
         band, one row per distance bin."""
         g = np.asarray(surrogates, dtype=np.float64).reshape(-1, self.n_bins)
@@ -286,18 +288,6 @@ def _quantile(values: np.ndarray, q: float) -> float | None:
 # ────────────────────────────────────────────────────────────────────
 # Rejection rate and the sequential rule
 # ────────────────────────────────────────────────────────────────────
-
-
-def clopper_pearson(k: int, n: int, level: float = 0.95) -> tuple[float, float]:
-    """Exact binomial interval of ``k`` hits in ``n``."""
-    from scipy import stats
-
-    if n <= 0:
-        return float("nan"), float("nan")
-    a = 1.0 - level
-    lo = 0.0 if k == 0 else float(stats.beta.ppf(a / 2, k, n - k + 1))
-    hi = 1.0 if k == n else float(stats.beta.ppf(1 - a / 2, k + 1, n - k))
-    return lo, hi
 
 
 def stop_decision(

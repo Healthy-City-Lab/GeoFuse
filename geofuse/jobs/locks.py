@@ -30,6 +30,7 @@ RESOURCES: dict[str, tuple[str, ...]] = {
     "gvi": ("gpu", "streetview"),
     "gvi_column": ("gpu", "streetview"),
     "fusion": ("fusion",),
+    "cgi_map": ("fusion",),
 }
 
 _WAITING = {

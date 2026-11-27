@@ -22,7 +22,6 @@ import numpy as np
 from geofuse import bayesian_index as bi
 from geofuse import metric_sampling as ms
 from geofuse.fusion import MetricFusionEngine
-from geofuse.jobs import runners
 
 
 class LadderRadiiTests(unittest.TestCase):
@@ -80,59 +79,9 @@ class EngineLadderTests(unittest.TestCase):
         gvi, ndvi = eng._preaggr_radii()
         self.assertEqual(gvi, tuple(range(20, 501, 20)))
         self.assertEqual(ndvi, ms.ladder_radii(50, 2000, 50, spacing="log", rungs=12))
-        np.testing.assert_array_equal(eng._outer_radii_metres(gvi=False), ndvi)
+        self.assertEqual(eng._ladder("ndvi"), ndvi)
         self.assertEqual(eng._ladder_description("ndvi"), "log (12 rungs)")
         self.assertEqual(eng._ladder_description("gvi"), "linear (step 20 m)")
-
-
-class FingerprintTests(unittest.TestCase):
-    BASE = {
-        "buffer_meters": 2000.0,
-        "gvi_buffer_min_m": 20.0,
-        "gvi_buffer_max_m": 500.0,
-        "gvi_buffer_step_m": 20.0,
-        "ndvi_buffer_min_m": 50.0,
-        "ndvi_buffer_max_m": 2000.0,
-        "ndvi_buffer_step_m": 50.0,
-        "cgi_formula": "weighted_average_gvi",
-        "covariate_columns": ["age"],
-        "whole_grid_scaling": True,
-        "cgi_grid_spacing_m": 50,
-        "area_balanced_split": True,
-        "test_size": 0.2,
-    }
-
-    def test_linear_ladders_keep_their_hash(self):
-        a = runners._fusion_config_fingerprint(**self.BASE)
-        b = runners._fusion_config_fingerprint(
-            **self.BASE, gvi_ladder_spacing="linear", ndvi_ladder_rungs=30
-        )
-        self.assertEqual(a, b)
-
-    def test_a_log_ladder_splits_the_cache(self):
-        a = runners._fusion_config_fingerprint(**self.BASE)
-        b = runners._fusion_config_fingerprint(**self.BASE, ndvi_ladder_spacing="log")
-        c = runners._fusion_config_fingerprint(
-            **self.BASE, ndvi_ladder_spacing="log", ndvi_ladder_rungs=20
-        )
-        self.assertEqual(len({a, b, c}), 3)
-
-    def test_only_a_missing_level_on_a_categorical_covariate_splits_the_hash(self):
-        fp = runners._fusion_config_fingerprint
-        cats = {"age": "categorical"}
-        plain = fp(**self.BASE, covariate_types=cats)
-        self.assertEqual(
-            plain, fp(**self.BASE, covariate_types=cats, categorical_missing="drop")
-        )
-        self.assertNotEqual(
-            plain,
-            fp(**self.BASE, covariate_types=cats, categorical_missing="indicator"),
-        )
-        numeric = {"age": "numeric"}
-        self.assertEqual(
-            fp(**self.BASE, covariate_types=numeric),
-            fp(**self.BASE, covariate_types=numeric, categorical_missing="indicator"),
-        )
 
 
 class LadderWidgetTests(unittest.TestCase):

@@ -3,7 +3,6 @@ import shutil
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 
 import geopandas as gpd
@@ -24,7 +23,6 @@ from geofuse.vector_io import (  # noqa: F401  (re-exported for UI modules)
     read_vector_path,
     sanitize_gdf_attributes_for_json,
     sanitize_name_for_file,
-    target_path_is_raster,
 )
 
 FUSION_VECTOR_UPLOAD_TYPES: list[str] = [
@@ -45,156 +43,20 @@ FUSION_TARGET_UPLOAD_TYPES: list[str] = (
 )
 
 
-@dataclass(frozen=True)
-class MaterializedDataset:
-    """A single dataset written to disk for GDAL/rasterio (caller cleans up)."""
-
-    path: str
-    is_vector: bool
-    display_name: str
-    cleanup_dir: str | None
-    cleanup_file: str | None
-
-
 _SINGLE_VECTOR_SUFFIXES: frozenset[str] = frozenset(
     {".geojson", ".json", ".gpkg", ".zip"}
 )
-_RASTER_SUFFIXES: frozenset[str] = frozenset({".tif", ".tiff"})
 
 
-def materialize_uploaded_dataset(uploaded_files: Sequence) -> MaterializedDataset:
-    """Write one uploaded vector or raster target/metric to a temp path for GDAL I/O.
+def discover_years(gdf, col: str) -> list[str]:
+    """Unique years in ``col`` as sorted string labels; empty when unparseable."""
+    try:
+        from geofuse.longitudinal import parse_date_column
 
-    Shapefile sidecars share a basename stem and are written into one folder.
-    Exactly one logical dataset is allowed per invocation.
-
-    The returned path stays on disk until ``cleanup_dir`` / ``cleanup_file`` is
-    removed (e.g. after a background job finishes).
-    """
-    if not uploaded_files:
-        raise ValueError("No files uploaded.")
-    files = list(uploaded_files)
-    by_stem: dict[str, list] = defaultdict(list)
-    for f in files:
-        by_stem[Path(f.name).stem].append(f)
-    if len(by_stem) > 1:
-        raise ValueError(
-            "Multiple datasets in one upload. Select files for a single dataset only."
-        )
-    _stem, group = next(iter(by_stem.items()))
-    suffixes = {Path(f.name).suffix.lower() for f in group}
-    has_shp = ".shp" in suffixes
-    has_tif = bool(suffixes & _RASTER_SUFFIXES)
-    if has_shp and has_tif:
-        raise ValueError(
-            "Cannot mix shapefile components and GeoTIFF in the same upload batch."
-        )
-
-    if has_shp:
-        tmpd = tempfile.mkdtemp(prefix="gf_mat_shp_")
-        for f in group:
-            out_p = os.path.join(tmpd, os.path.basename(f.name))
-            with open(out_p, "wb") as w:
-                w.write(f.getvalue())
-        shp_upload = next(f for f in group if Path(f.name).suffix.lower() == ".shp")
-        shp_disk = os.path.join(tmpd, os.path.basename(shp_upload.name))
-        return MaterializedDataset(
-            path=shp_disk,
-            is_vector=True,
-            display_name=os.path.basename(shp_upload.name),
-            cleanup_dir=tmpd,
-            cleanup_file=None,
-        )
-
-    if has_tif:
-        tif_members = [
-            f for f in group if Path(f.name).suffix.lower() in _RASTER_SUFFIXES
-        ]
-        if len(tif_members) != 1:
-            raise ValueError("Upload exactly one GeoTIFF file for a raster dataset.")
-        f = tif_members[0]
-        suf = Path(f.name).suffix.lower()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suf) as tmp:
-            tmp.write(f.getvalue())
-            tpath = tmp.name
-        return MaterializedDataset(
-            path=tpath,
-            is_vector=False,
-            display_name=f.name,
-            cleanup_dir=None,
-            cleanup_file=tpath,
-        )
-
-    vector_files = [
-        f for f in group if Path(f.name).suffix.lower() in _SINGLE_VECTOR_SUFFIXES
-    ]
-    if len(vector_files) != 1:
-        raise ValueError(
-            "Upload one vector file (GeoJSON, GeoPackage, or zip), "
-            "or all parts of one shapefile."
-        )
-    f = vector_files[0]
-    suf = Path(f.name).suffix.lower()
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suf) as tmp:
-        tmp.write(f.getvalue())
-        tpath = tmp.name
-    is_vector = not target_path_is_raster(tpath)
-    return MaterializedDataset(
-        path=tpath,
-        is_vector=is_vector,
-        display_name=f.name,
-        cleanup_dir=None,
-        cleanup_file=tpath,
-    )
-
-
-def rasterize_points_for_preview(
-    gdf: gpd.GeoDataFrame,
-    value_col: str,
-    max_dim: int = 1200,
-    bounds: tuple[float, float, float, float] | None = None,
-):
-    """Bin a point GeoDataFrame into a (h, w) array for a Folium overlay.
-
-    When ``bounds`` is provided (left, bottom, right, top) the GDF is first
-    clipped to that bbox and the output grid spans exactly the bbox; otherwise
-    the GDF's ``total_bounds`` drive the grid. The longer axis becomes
-    ``max_dim`` pixels. Cells with no point stay NaN. Returns
-    ``(arr, (left, bottom, right, top), width, height)`` or ``None``.
-    """
-    import numpy as _np
-    from rasterio.transform import from_bounds, rowcol
-
-    if gdf is None or gdf.empty or value_col not in gdf.columns:
-        return None
-    res = gdf.dropna(subset=[value_col])
-    if res.empty:
-        return None
-    if bounds is not None:
-        left, bottom, right, top = bounds
-        res = res.cx[left:right, bottom:top]
-        if res.empty:
-            return None
-    else:
-        left, bottom, right, top = res.total_bounds
-    width_unit = right - left
-    height_unit = top - bottom
-    if width_unit <= 0 or height_unit <= 0:
-        return None
-    if width_unit >= height_unit:
-        width = max_dim
-        height = max(1, int(round(max_dim * height_unit / width_unit)))
-    else:
-        height = max_dim
-        width = max(1, int(round(max_dim * width_unit / height_unit)))
-    transform = from_bounds(left, bottom, right, top, width, height)
-    arr = _np.full((height, width), _np.nan, dtype=_np.float32)
-    rows, cols = rowcol(transform, res.geometry.x.values, res.geometry.y.values)
-    rows = _np.asarray(rows, dtype=int)
-    cols = _np.asarray(cols, dtype=int)
-    in_range = (rows >= 0) & (rows < height) & (cols >= 0) & (cols < width)
-    arr[rows[in_range], cols[in_range]] = res[value_col].to_numpy()[in_range]
-    return arr, (left, bottom, right, top), width, height
+        years = parse_date_column(gdf[col]).dt.year.dropna().astype(int).unique()
+        return [str(y) for y in sorted(years)]
+    except Exception:
+        return []
 
 
 def apply_buffer_m(gdf: gpd.GeoDataFrame, buffer_m: float) -> gpd.GeoDataFrame:

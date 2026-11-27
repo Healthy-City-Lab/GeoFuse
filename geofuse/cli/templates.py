@@ -59,6 +59,16 @@ mode = "cross-sectional"           # or "year-aware", "longitudinal"
 ndvi = "@ndvi.area"                # a file, {year = file}, [files], or @ndvi.STEP[name]
 gvi = "@gvi.area"                  # a file, {year = file}, [files], or @gvi.STEP
 """,
+    "cgi_map": """\
+name = "area"                      # names the maps: <name>[_<year>]_cgi.tif
+area = "data/area.gpkg"            # polygons; only cells inside are computed
+study = "output_results/fusion/<run>"   # a fusion results folder, @fusion.STEP, or:
+# formula = "formula.toml"         # formula = name, [parameters] radii, stats, weights
+# outcome = "outcome"              # one outcome of a multi-outcome study
+# years = [2015, 2018]             # one map per year, from that year's files
+ndvi = "data/ndvi.tif"             # a file, {year = file}, [files], or @ndvi.STEP[name]
+gvi = "data/gvi.gpkg"              # a file, {year = file}, [files], or @gvi.STEP
+""",
 }
 
 
@@ -84,8 +94,8 @@ def settings_block(engine: str) -> str:
 
 
 def template(kind: str) -> str:
-    """A commented run file: ``ndvi``, ``gvi``, ``fusion`` or ``pipeline``
-    (an NDVI download and a GVI run feeding one fusion fit)."""
+    """A commented run file: ``ndvi``, ``gvi``, ``fusion``, ``cgi_map`` or
+    ``pipeline`` (an NDVI download and a GVI run feeding one fusion fit)."""
     if kind == "pipeline":
         parts = [_HEADER]
         for engine in ("ndvi", "gvi", "fusion"):
@@ -94,7 +104,7 @@ def template(kind: str) -> str:
         return "".join(parts)
     if kind not in _INPUTS:
         raise ValueError(
-            f"Unknown template {kind!r}; use ndvi, gvi, fusion or pipeline."
+            f"Unknown template {kind!r}; use ndvi, gvi, fusion, cgi_map or pipeline."
         )
     inputs = _INPUTS[kind]
     if kind == "fusion":

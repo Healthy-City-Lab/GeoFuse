@@ -5,13 +5,12 @@ from datetime import date
 
 import folium
 import geopandas as gpd
-import matplotlib
-import matplotlib.pyplot as plt
 import numpy as np
 import rasterio
 import streamlit as st
 from helpers import (
     RESTART_SESSION_KEY,
+    discover_years,
     file_size_mtime_fingerprint,
     generate_clustered_grid,
     load_vector_paths,
@@ -20,13 +19,11 @@ from helpers import (
     path_drift_status,
     render_file_grouping_controls,
     render_job_restart_panel,
-    sanitize_name_for_file,
 )
 from map_preview import (
     add_black_point_layer,
     add_study_area_layers,
     add_uniform_point_layer,
-    trim_point_gdf_for_display,
 )
 from preset_row import finish as finish_presets
 from preset_row import refresh_if_stale, render_preset_row
@@ -61,15 +58,8 @@ def _gvi_dataset_uses_raster_grid(dataset: dict, buffer_m: float) -> bool:
     return dataset.get("type") == "point" and buffer_m > 0
 
 
-def _gvi_upload_signature(uploaded_files) -> tuple[tuple[str, int], ...] | None:
-    """Stable fingerprint for the file uploader selection (None = widget not committed)."""
-    if uploaded_files is None:
-        return None
-    return tuple((str(f.name), int(getattr(f, "size", 0) or 0)) for f in uploaded_files)
-
-
 def _gvi_path_signature(paths) -> tuple[tuple[str, int], ...] | None:
-    """Path-input variant of :func:`_gvi_upload_signature` — basename + size."""
+    """Stable fingerprint of the picked paths: basename + size (None = none picked)."""
     if paths is None:
         return None
     out: list[tuple[str, int]] = []
@@ -333,14 +323,12 @@ _GVI_PRESET_CAPTURE_KEYS = {
 
 def _seed_gvi_settings() -> None:
     for key, value in _GVI_SETTING_DEFAULTS.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
+        st.session_state.setdefault(key, value)
 
 
 def _seed(key: str, value) -> None:
     """Give a widget its starting value through session state."""
-    if key not in st.session_state:
-        st.session_state[key] = value
+    st.session_state.setdefault(key, value)
 
 
 def _capture_defaults() -> dict:
@@ -466,10 +454,7 @@ def _stored_streetview_key() -> str | None:
     """The Street View key saved with ``geofuse credentials``, if any."""
     from geofuse import credentials
 
-    try:
-        return credentials.get("streetview-key")
-    except credentials.CredentialError:
-        return None
+    return credentials.lookup("streetview-key")
 
 
 def _gvi_resubmit_from_params(
@@ -477,13 +462,15 @@ def _gvi_resubmit_from_params(
 ):
     """Resubmit a GVI job from stored params + a (re)merged layer.
 
-    Shared by the merged-job restart flow: ``p`` carries the original grid
+    Shared by the single-file and merged restart flows: ``p`` carries the original grid
     step / buffer / date settings; ``raw`` is the freshly merged layer. Column
     jobs go back through the per-year runner; recent/specific-year jobs get a
     fresh sampling grid.
     """
+    from geofuse.jobs.plans import DEFAULT_MODEL_PATH
+
     out_fname = p["fname"]
-    model_path = p.get("model_path")
+    model_path = p.get("model_path") or DEFAULT_MODEL_PATH
     step = int(p.get("step", 50))
     buffer_m = int(p.get("buffer", 0))
     max_year_diff = p.get("max_year_diff")
@@ -692,9 +679,7 @@ def _render_gvi_merged_restart(store, executor, pano_cache, output_dir, rec, p) 
             st.rerun()
 
 
-def _render_gvi_restart_panel(
-    store, executor, pano_cache, output_dir, parent_dir
-) -> None:
+def _render_gvi_restart_panel(store, executor, pano_cache, output_dir) -> None:
     """Show the restart workflow when the user clicked ↻ on a GVI job."""
     job_id = st.session_state.get(RESTART_SESSION_KEY)
     if not job_id:
@@ -721,7 +706,6 @@ def _render_gvi_restart_panel(
     if p.get("merged"):
         _render_gvi_merged_restart(store, executor, pano_cache, output_dir, rec, p)
         return
-    is_column = rec.type == "gvi_column"
     had_api_key = bool(p.get("has_api_key"))
 
     def _extra_inputs() -> dict:
@@ -741,100 +725,29 @@ def _render_gvi_restart_panel(
         return {"api_key": key or None}
 
     def _on_confirm(gdf, fname_new: str, extras: dict) -> None:
-        # Stage the verified GDF in this tab's session datasets so
-        # generate_clustered_grid + the engine see it the same way they do
-        # for a fresh upload.
-        fname = fname_new
-        try:
-            gtype = (
-                "poly"
-                if gdf.geometry.iloc[0].geom_type in ["Polygon", "MultiPolygon"]
-                else "point"
-            )
-        except Exception:
-            gtype = "point"
-        st.session_state.datasets[fname] = {
+        # Stage the verified layer in this tab's session datasets, as a fresh
+        # upload would be.
+        polygon = gdf.geometry.iloc[0].geom_type in ("Polygon", "MultiPolygon")
+        st.session_state.datasets[fname_new] = {
             "raw": gdf,
             "processed": None,
             "accumulated": [],
             "results": None,
             "meta": None,
-            "type": gtype,
+            "type": "poly" if polygon else "point",
         }
-
-        step_m = int(p.get("step", 50))
-        buffer_m = int(p.get("buffer", 0))
-        model_path = p.get("model_path") or os.path.join(
-            parent_dir, "geofuse", "model", "best_model.pth"
-        )
         api_key = None
         if had_api_key:
             api_key = extras.get("api_key") or _stored_streetview_key()
-
-        new_params = dict(p)
-        new_params["geometry_sha256"] = geometry_sha256(gdf)
-        new_params["restart_of"] = rec.id
-        new_params["has_api_key"] = api_key is not None
-        new_params["fname"] = fname
-
-        st.session_state.datasets[fname]["cache_ref"] = pano_cache
-
-        # Per-year column mode builds its grids inside the runner, so restart
-        # only needs to re-stage the raw layer and resubmit the column job.
-        if is_column:
-            record = store.submit(
-                type="gvi_column",
-                name=os.path.splitext(fname)[0],
-                params=new_params,
-            )
-            executor.submit_gvi_column_subprocess(
-                record,
-                fname=fname,
-                dataset_data=st.session_state.datasets[fname],
-                date_column=str(p.get("date_column", "")),
-                init_args={"model_path": model_path, "api_key": api_key},
-                run_args={
-                    "step": step_m,
-                    "buffer": buffer_m,
-                    "save_panos": bool(p.get("save_panos")),
-                    "save_masks": bool(p.get("save_masks")),
-                    "max_year_diff": p.get("max_year_diff"),
-                    **_capture_args(p),
-                },
-                output_dir=output_dir,
-                save_gpkg=bool(p.get("save_gpkg", True)),
-                save_geotiff=bool(p.get("save_geotiff")),
-                save_geojson=bool(p.get("save_geojson")),
-                pano_cache_db_path=pano_cache.db_path,
-            )
-            return
-
-        # The job builds its sampling grid from the *original* step / buffer
-        # (in ``run_args``), not the form's current values.
-        record = store.submit(
-            type="gvi",
-            name=os.path.splitext(fname)[0],
-            params=new_params,
-        )
-        executor.submit_gvi_subprocess(
-            record,
-            fname=fname,
-            dataset_data=st.session_state.datasets[fname],
-            init_args={"model_path": model_path, "api_key": api_key},
-            run_args={
-                "step": step_m,
-                "buffer": buffer_m,
-                "save_panos": bool(p.get("save_panos")),
-                "save_masks": bool(p.get("save_masks")),
-                "target_year": p.get("target_year"),
-                "max_year_diff": p.get("max_year_diff"),
-                **_capture_args(p),
-            },
-            output_dir=output_dir,
-            save_gpkg=bool(p.get("save_gpkg", True)),
-            save_geotiff=bool(p.get("save_geotiff")),
-            save_geojson=bool(p.get("save_geojson")),
-            pano_cache_db_path=pano_cache.db_path,
+        _gvi_resubmit_from_params(
+            store,
+            executor,
+            pano_cache,
+            output_dir,
+            rec.id,
+            {**p, "fname": fname_new},
+            gdf,
+            api_key,
         )
 
     render_job_restart_panel(
@@ -926,17 +839,6 @@ def _gvi_units() -> list[dict]:
     return units
 
 
-def _gvi_discover_years(gdf, col: str) -> list[str]:
-    """Unique years in ``col`` as sorted string labels (fusion-style preview)."""
-    try:
-        from geofuse.longitudinal import parse_date_column
-
-        years = parse_date_column(gdf[col]).dt.year.dropna().astype(int).unique()
-        return [str(y) for y in sorted(years)]
-    except Exception:
-        return []
-
-
 @st.fragment
 def _render_gvi_date_config() -> None:
     """Per-file capture-date configuration in its own section, one expander per
@@ -996,7 +898,7 @@ def _render_gvi_date_config() -> None:
                         key=f"gvi_col_{key}",
                         help="Accepts ISO dates, year+month, year-only, or numeric years.",
                     )
-                    years = _gvi_discover_years(raw, cfg["date_column"])
+                    years = discover_years(raw, cfg["date_column"])
                     if years:
                         st.caption("Years found: " + ", ".join(f"`{y}`" for y in years))
                     else:
@@ -1261,7 +1163,7 @@ def render(output_dir: str, parent_dir: str) -> None:
     render_sidebar_job_monitor()
 
     # ── Restart panel (above the form for a clicked job) ────────
-    _render_gvi_restart_panel(store, executor, pano_cache, output_dir, parent_dir)
+    _render_gvi_restart_panel(store, executor, pano_cache, output_dir)
 
     st.subheader("Input Configuration")
 
@@ -1479,17 +1381,31 @@ def render(output_dir: str, parent_dir: str) -> None:
                 "with `geofuse credentials set streetview-key`."
             )
         else:
-            save_gp = st.session_state.get("gvi_out_gpkg", True)
-            save_gt = st.session_state.get("gvi_out_geotiff", False)
-            save_gj = st.session_state.get("gvi_out_geojson", False)
-            save_debug = st.session_state.get("gvi_save_debug", False)
+            from geofuse.jobs import plans as _plans
+
             mode = st.session_state.get("gvi_download_mode", "Package (Scraper)")
             api_key = None
             if mode == "API (Street View)":
                 k = st.session_state.get("gvi_google_api_key", "")
                 api_key = k or _stored_streetview_key()
-
             model_path = os.path.join(parent_dir, "geofuse", "model", "best_model.pth")
+            run_options = _capture_args(
+                {key: st.session_state.get(f"gvi_{key}") for key in _GVI_RUN_OPTIONS}
+            )
+            # The settings every job of this run shares; each unit adds its
+            # capture-date configuration.
+            shared = {
+                **_GVI_DEFAULTS,
+                "download_mode": "api" if mode == "API (Street View)" else "package",
+                "grid_resolution_m": gvi_res,
+                "buffer_m": gvi_buffer,
+                "save_raw": st.session_state.get("gvi_save_debug", False),
+                "save_gpkg": st.session_state.get("gvi_out_gpkg", True),
+                "save_geotiff": st.session_state.get("gvi_out_geotiff", False),
+                "save_geojson": st.session_state.get("gvi_out_geojson", False),
+                **{key: run_options[key] for key in _GVI_RUN_OPTIONS},
+            }
+            preset = st.session_state.get("_gvi_preset_in_force") or None
             started = False
 
             # Identity tuple for an in-flight job — only an *identical*
@@ -1518,165 +1434,69 @@ def render(output_dir: str, parent_dir: str) -> None:
 
             for unit in _gvi_units():
                 key = unit["key"]
-                raw = unit["raw"]
-                gtype = unit["type"]
                 merged = unit["merged"]
-
                 cfg = st.session_state.gvi_date_configs.get(key, {})
                 mode_cfg = cfg.get("mode", _GVI_MODE_RECENT)
                 date_col = (
                     cfg.get("date_column") if mode_cfg == _GVI_MODE_COLUMN else None
                 )
-                target_year = (
-                    int(cfg["target_year"]) if mode_cfg == _GVI_MODE_YEAR else None
-                )
-                # The max-year-difference window only applies once a year is
-                # targeted (specific-year or column mode).
-                max_year_diff = (
-                    int(cfg["max_diff"])
-                    if cfg.get("use_max_diff") and mode_cfg != _GVI_MODE_RECENT
-                    else None
-                )
-                # The month window applies in every capture mode.
-                capture_args = _capture_args(
-                    {
-                        "month_window": (
-                            [int(cfg["month_start"]), int(cfg["month_end"])]
-                            if cfg.get("use_months")
-                            else None
-                        ),
-                        "month_policy": cfg.get("month_policy", "exclude"),
-                        "preset": st.session_state.get("_gvi_preset_in_force"),
-                        **{
-                            key: st.session_state.get(f"gvi_{key}")
-                            for key in _GVI_RUN_OPTIONS
-                        },
-                    }
-                )
-
-                # A merged group has no single source file: name outputs from
-                # the group and ship the concatenated layer as a fresh dataset.
-                # Record each source file's path + fingerprint so restart can
-                # verify the whole group and re-run quietly.
-                if merged:
-                    out_fname = f"{sanitize_name_for_file(key)}.gpkg"
-                    ds_path = None
-                    base_dataset = {
-                        "raw": raw,
-                        "type": gtype,
-                        "processed": None,
-                        "meta": None,
-                        "accumulated": [],
-                        "results": None,
-                    }
-                    src_paths = [path_by_basename.get(fn) for fn in unit["sources"]]
-                    src_fps = [file_size_mtime_fingerprint(p) for p in src_paths]
-                else:
-                    out_fname = key
-                    ds_path = path_by_basename.get(key)
-                    base_dataset = unit["dataset"]
-                    src_paths, src_fps = [], []
-                base_dataset["cache_ref"] = pano_cache
-
-                common_params = {
-                    "fname": out_fname,
-                    "input_path": ds_path,
-                    "input_fingerprint": file_size_mtime_fingerprint(ds_path),
-                    "step": gvi_res,
-                    "buffer": gvi_buffer,
-                    "save_panos": save_debug,
-                    "save_masks": save_debug,
-                    "save_gpkg": save_gp,
-                    "save_geotiff": save_gt,
-                    "save_geojson": save_gj,
-                    "max_year_diff": max_year_diff,
-                    **capture_args,
-                    "model_path": model_path,
-                    "has_api_key": api_key is not None,
-                    "geometry_sha256": geometry_sha256(raw),
-                    "merged": merged,
-                    "group_name": key if merged else None,
-                    "source_files": list(unit["sources"]),
-                    "source_paths": src_paths,
-                    "source_fingerprints": src_fps,
-                }
-
-                # ── Per-year date-column job ────────
-                if mode_cfg == _GVI_MODE_COLUMN and date_col:
-                    col_params = dict(
-                        common_params, mode="column", date_column=date_col
-                    )
-                    record = store.submit(
-                        type="gvi_column",
-                        name=os.path.splitext(out_fname)[0],
-                        params=col_params,
-                    )
-                    executor.submit_gvi_column_subprocess(
-                        record,
-                        fname=out_fname,
-                        dataset_data=base_dataset,
-                        date_column=date_col,
-                        init_args={"model_path": model_path, "api_key": api_key},
-                        run_args={
-                            "step": gvi_res,
-                            "buffer": gvi_buffer,
-                            "save_panos": save_debug,
-                            "save_masks": save_debug,
-                            "max_year_diff": max_year_diff,
-                            **capture_args,
-                        },
-                        output_dir=output_dir,
-                        save_gpkg=save_gp,
-                        save_geotiff=save_gt,
-                        save_geojson=save_gj,
-                        pano_cache_db_path=pano_cache.db_path,
-                    )
-                    started = True
-                    continue
-                elif mode_cfg == _GVI_MODE_COLUMN and not date_col:
+                if mode_cfg == _GVI_MODE_COLUMN and not date_col:
                     st.warning(f"{key}: no year/date column selected — skipped.")
                     continue
-
-                # ── Recent / specific-year job ──────
-                # A grid generated for the preview is used as is; otherwise the
-                # job builds it from the step and buffer in ``run_args``.
-                job_params = dict(common_params, target_year=target_year)
-                sig = _gvi_signature(job_params)
-
-                # Skip only if an identical submission is still active.
-                duplicate = [
-                    r
-                    for r in store.list_active()
-                    if r.type == "gvi" and _gvi_signature(r.params) == sig
-                ]
-                if duplicate:
-                    continue
-
-                record = store.submit(
-                    type="gvi",
-                    name=os.path.splitext(out_fname)[0],
-                    params=job_params,
-                )
-                executor.submit_gvi_subprocess(
-                    record,
-                    fname=out_fname,
-                    dataset_data=base_dataset,
-                    init_args={"model_path": model_path, "api_key": api_key},
-                    run_args={
-                        "step": gvi_res,
-                        "buffer": gvi_buffer,
-                        "save_panos": save_debug,
-                        "save_masks": save_debug,
+                settings = {
+                    **shared,
+                    "capture_mode": _mode_to_preset(mode_cfg),
+                    "limit_year_difference": bool(cfg.get("use_max_diff")),
+                    "max_year_difference": int(cfg.get("max_diff", 2)),
+                    "limit_months": bool(cfg.get("use_months")),
+                    "month_start": int(cfg.get("month_start", 5)),
+                    "month_end": int(cfg.get("month_end", 10)),
+                    "month_policy": cfg.get("month_policy", "exclude"),
+                }
+                if date_col:
+                    kind = "gvi_column"
+                    options = {"mode": "column", "date_column": date_col}
+                else:
+                    kind = "gvi"
+                    target_year = (
+                        int(cfg["target_year"]) if mode_cfg == _GVI_MODE_YEAR else None
+                    )
+                    options = {
+                        "mode": settings["capture_mode"],
                         "target_year": target_year,
-                        "max_year_diff": max_year_diff,
-                        **capture_args,
-                    },
+                    }
+                spec = _plans.JobSpec(
+                    step="gvi",
+                    kind=kind,
+                    name=key,
                     output_dir=output_dir,
-                    save_gpkg=save_gp,
-                    save_geotiff=save_gt,
-                    save_geojson=save_gj,
-                    pano_cache_db_path=pano_cache.db_path,
+                    sources=[path_by_basename.get(fn) for fn in unit["sources"]],
+                    merged=merged,
+                    group=key if merged else None,
+                    options=options,
+                    settings=settings,
+                    preset=preset,
                 )
+                sub = _plans.build(
+                    spec,
+                    model_path=model_path,
+                    api_key=api_key,
+                    pano_cache_db_path=pano_cache.db_path,
+                    loaded=(key, unit["raw"], unit["type"] == "poly"),
+                )
+                # Skip a recent / specific-year job only if an identical
+                # submission is still active.
+                if kind == "gvi":
+                    sig = _gvi_signature(sub.params)
+                    if any(
+                        r.type == "gvi" and _gvi_signature(r.params) == sig
+                        for r in store.list_active()
+                    ):
+                        continue
+                record = store.submit(
+                    type=sub.record_type, name=sub.record_name, params=sub.params
+                )
+                getattr(executor, sub.method)(record, **sub.kwargs)
                 started = True
 
             if started:
@@ -1844,12 +1664,8 @@ def render(output_dir: str, parent_dir: str) -> None:
                     ).add_to(m_result)
                     res_bounds.append([left, bottom, right, top])
 
-                # Raster overlay rendering:
-                #   * Legacy single-TIF outputs use the on-disk grid directly.
-                #   * GeoPackage-only outputs synthesise a small grid from the
-                #     points' bbox via :func:`rasterize_points_for_preview`.
-                # In both cases the rest of the pipeline (colormap + PNG +
-                # ImageOverlay) is identical.
+                # A result with a raster grid is drawn as an image overlay;
+                # GeoPackage-only results are drawn as points.
                 if has_single_raster:
                     from rasterio.transform import rowcol
 
@@ -1885,12 +1701,6 @@ def render(output_dir: str, parent_dir: str) -> None:
                                 arr = np.where(arr == nodata, np.nan, arr)
 
                     if np.any(np.isfinite(arr)):
-                        cmap_name = "OrRd" if "Terrain" in raster_layer else "Greens"
-                        try:
-                            cmap = matplotlib.colormaps[cmap_name]
-                        except (AttributeError, KeyError):
-                            cmap = plt.get_cmap(cmap_name)
-
                         # Mercator-warp + colorize via shared helper so the
                         # overlay aligns with the basemap (Leaflet otherwise
                         # linearly stretches an EPSG:4326 image in Mercator
@@ -1900,7 +1710,9 @@ def render(output_dir: str, parent_dir: str) -> None:
                             arr,
                             src_transform=meta["transform"],
                             src_crs=meta.get("crs") or "EPSG:4326",
-                            cmap=cmap,
+                            cmap_name=(
+                                "OrRd" if "Terrain" in raster_layer else "Greens"
+                            ),
                             vmin=0.0,
                             vmax=0.6,
                             nodata_mask=np.isnan(arr),
@@ -1921,9 +1733,6 @@ def render(output_dir: str, parent_dir: str) -> None:
                 if show_points and ds.get("results") is not None:
                     try:
                         gdf_viz = ds["results"].copy()
-                        gdf_viz, trim_msg = trim_point_gdf_for_display(gdf_viz)
-                        if trim_msg:
-                            st.warning(f"{ds_name}: {trim_msg}")
                         if "gvi_veg" in gdf_viz.columns:
                             gdf_viz["gvi_veg"] = gdf_viz["gvi_veg"].round(4)
                         if "gvi_ter" in gdf_viz.columns:
