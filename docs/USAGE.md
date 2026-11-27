@@ -319,8 +319,8 @@ without changing what the posterior targets:
 | `outer_posterior_warmup` / `outer_posterior_chains` | unset (as the first) | Warm-up and chains on the later splits only (run file and command line) |
 
 A warm-started fit is checked against the fit it started from: when its
-largest R-hat is above 1.01, or its effective sample size per draw falls below
-80 % of the source's, it is refitted cold with a warning. Every fit records
+largest R-hat is above 1.01, or its effective sample size is below both 80 % of
+the source's (per draw) and 100 per chain, it is refitted cold with a warning. Every fit records
 where it started, its warm-up and any fallback (see OUTPUTS). Turning a warm
 start off gives the earlier draws exactly.
 

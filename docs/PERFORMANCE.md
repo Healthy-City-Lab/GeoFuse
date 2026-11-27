@@ -175,8 +175,9 @@ the effect differed by at most 0.0006 (1.1 %) on the first fit and 0.00006
 0.006. All of these are within 1.1 Monte Carlo standard errors, which is how
 far two cold fits with different seeds differ. The largest R-hat stayed at or
 below 1.009, and the effective sample size at or above the cold fits'. A warm
-fit whose largest R-hat exceeds 1.01, or whose effective sample size per draw
-falls below 80 % of its source's, is refitted cold with a warning. Turning the
+fit whose largest R-hat exceeds 1.01, or whose effective sample size is below
+both 80 % of its source's (per draw) and 100 per chain, is refitted cold with a
+warning. Turning the
 warm starts off gives the earlier draws exactly.
 
 **The gradient itself.** At 15,000 entities the interaction columns cost about
