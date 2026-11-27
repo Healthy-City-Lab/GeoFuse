@@ -71,7 +71,7 @@ def null_seed(seed: int, kind: str, index: int) -> np.random.Generator:
 
 
 def free_null(
-    y: np.ndarray, rng: np.random.Generator, strata: "np.ndarray | None" = None
+    y: np.ndarray, rng: np.random.Generator, strata: np.ndarray | None = None
 ) -> np.ndarray:
     """``y`` permuted over entities, within each stratum when given."""
     y = np.asarray(y, dtype=np.float64)
@@ -98,7 +98,7 @@ def variogram_pairs(
     xy: np.ndarray,
     rng: np.random.Generator,
     *,
-    bins_m: "tuple[float, ...]" = VARIOGRAM_BINS_M,
+    bins_m: tuple[float, ...] = VARIOGRAM_BINS_M,
     anchors: int = PAIR_ANCHORS,
     cap: int = PAIR_CAP,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -155,11 +155,11 @@ class SpatialNull:
         self,
         y: np.ndarray,
         xy: np.ndarray,
-        groups: "np.ndarray | None" = None,
+        groups: np.ndarray | None = None,
         *,
         seed: int = 0,
-        bins_m: "tuple[float, ...]" = VARIOGRAM_BINS_M,
-        k_grid: "tuple[int, ...]" = K_GRID,
+        bins_m: tuple[float, ...] = VARIOGRAM_BINS_M,
+        k_grid: tuple[int, ...] = K_GRID,
         anchors: int = PAIR_ANCHORS,
         cap: int = PAIR_CAP,
     ):
@@ -254,7 +254,7 @@ class SpatialNull:
             "variogram": variogram(z, self.i, self.j, self.b, self.n_bins),
         }
 
-    def match_table(self, surrogates: "list[np.ndarray]") -> list[dict]:
+    def match_table(self, surrogates: list[np.ndarray]) -> list[dict]:
         """The deviations' variogram next to the surrogates' median and 5–95 %
         band, one row per distance bin."""
         g = np.asarray(surrogates, dtype=np.float64).reshape(-1, self.n_bins)

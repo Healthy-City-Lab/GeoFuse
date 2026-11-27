@@ -210,7 +210,7 @@ def group_warning(record: dict) -> str | None:
 _WORKER: dict = {}
 
 
-def _worker_setup(state: "dict | str") -> None:
+def _worker_setup(state: dict | str) -> None:
     """A null worker's state: the live engine in the job's process, else the
     pickled copy at ``state``, its own searches kept to one process."""
     _WORKER.clear()
@@ -405,7 +405,7 @@ def _hit(entry: dict) -> bool:
     return p is not None and p < _no.NULL_ALPHA
 
 
-def _headline(record: dict) -> "dict | None":
+def _headline(record: dict) -> dict | None:
     return next(
         (
             e

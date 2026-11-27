@@ -75,6 +75,7 @@ from geofuse.jobs.fusion_outputs import (
     write_entity_table,
 )
 from geofuse.jobs.stage_ledger import DONE, FAILED, RUNNING, SKIPPED
+from geofuse.jobs.subprocess_runner import SubprocJobContext as JobContext
 from geofuse.logger import get_logger
 from geofuse.longitudinal import (
     GREENERY_CHANNELS,
@@ -91,7 +92,6 @@ from geofuse.mixedlm_postscore import (
 )
 from geofuse.ndvi import NDVIEngine, normalize_temporal_reducers
 from geofuse.ndvi_chains import output_stems
-from geofuse.jobs.subprocess_runner import SubprocJobContext as JobContext
 from geofuse.raster_sampling import LAZY_RASTER_THRESHOLD_BYTES, LazyRasterArray
 from geofuse.vector_io import read_vector_aliased_column, read_vector_subset
 from geofuse.vision import get_best_device
@@ -1145,7 +1145,6 @@ def run_ndvi_column(
 # ────────────────────────────────────────────────────────────────────
 
 
-
 def _fmt_or_na(value: Any, spec: str) -> str:
     """``value`` formatted with ``spec`` for a log line, or ``n/a`` when it is
     missing or not a finite number."""
@@ -1274,13 +1273,13 @@ def _run_outer_splits(
     label: str,
     specificity: bool = False,
     specificity_exposures: dict | None = None,
-    ladder: "list[float | None] | None" = None,
+    ladder: list[float | None] | None = None,
     primary_scale: float | None = None,
     report: str = "full",
     fixed_iqr: dict | None = None,
     raw_exposures: dict | None = None,
-    scale_profiles: "list[dict] | None" = None,
-    bandwidths: "list[dict] | None" = None,
+    scale_profiles: list[dict] | None = None,
+    bandwidths: list[dict] | None = None,
 ) -> dict | None:
     """The first split's results and ``k_splits − 1`` repeats, summarised.
 
@@ -1585,7 +1584,7 @@ def _build_fusion_study_name(
     return UNSAFE_NAME.sub("_", raw).strip("_") or "fusion_study"
 
 
-def _spatial_df_list(spatial_adjust_df: "list[int] | None") -> list[int]:
+def _spatial_df_list(spatial_adjust_df: list[int] | None) -> list[int]:
     """The df list a run compares: ``spatial_adjust_df``, else the default."""
     from geofuse import spatial_basis
 
@@ -1594,7 +1593,7 @@ def _spatial_df_list(spatial_adjust_df: "list[int] | None") -> list[int]:
     return list(spatial_basis.DEFAULT_DF_CANDIDATES)
 
 
-def _spatial_scale_list(value: "list[float] | float | None") -> list[float]:
+def _spatial_scale_list(value: list[float] | float | None) -> list[float]:
     """The pattern scales of a run in the order given, duplicates dropped:
     empty without a scale (df mode)."""
     if value is None:
@@ -1812,7 +1811,7 @@ def run_fusion(
     spatial_adjust_knots_min: int = 35,
     spatial_adjust_knots_max: int = 150,
     spatial_paired_smooth: str = "own",
-    spatial_adjust_scale_m: "list[float] | float | None" = None,
+    spatial_adjust_scale_m: list[float] | float | None = None,
     spatial_adjust_min_component: int | None = None,
     spatial_tune_scale_m: float | None = None,
     spatial_adjust_select: str | None = None,
@@ -3679,9 +3678,7 @@ def run_fusion(
                 "sweep_splits": int(sweep_splits),
                 "draws": int(outer_posterior_draws or posterior_draws),
                 "warmup": int(
-                    outer_posterior_warmup
-                    or outer_posterior_draws
-                    or posterior_warmup
+                    outer_posterior_warmup or outer_posterior_draws or posterior_warmup
                 ),
                 "chains": int(outer_posterior_chains or posterior_chains),
                 "warm_start": bool(outer_warm_start),

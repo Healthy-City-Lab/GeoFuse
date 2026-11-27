@@ -155,9 +155,8 @@ class StudyMapTests(unittest.TestCase):
         self.assertFalse(np.allclose(list(a.values()), [b[c] for c in a]))
 
     def test_a_missing_year_is_downloaded(self):
-        from unittest import mock
-
         import shutil
+        from unittest import mock
 
         calls = []
 
@@ -188,8 +187,9 @@ class StudyMapTests(unittest.TestCase):
         )
         with self.assertRaises(PlanError):
             self._job(step)
-        with mock.patch("geofuse.jobs.runners.run_ndvi", fake_ndvi), mock.patch(
-            "geofuse.jobs.runners.run_gvi", fake_gvi
+        with (
+            mock.patch("geofuse.jobs.runners.run_ndvi", fake_ndvi),
+            mock.patch("geofuse.jobs.runners.run_gvi", fake_gvi),
         ):
             _spec, out = self._job(step, api_key="key")
         gvi_r, ndvi_r = self.formula.radii()

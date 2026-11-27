@@ -22,7 +22,6 @@ import numpy as np
 from geofuse import bayesian_index as bi
 from geofuse import metric_sampling as ms
 from geofuse.fusion import MetricFusionEngine
-from geofuse.jobs import runners
 
 
 class LadderRadiiTests(unittest.TestCase):

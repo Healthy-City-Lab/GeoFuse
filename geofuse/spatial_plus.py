@@ -195,7 +195,7 @@ class Smoother:
             out[g.rows] = g.C @ c[off[j] : off[j + 1]]
         return out
 
-    def subset(self, j: int) -> tuple["Smoother", np.ndarray]:
+    def subset(self, j: int) -> tuple[Smoother, np.ndarray]:
         """Group ``j`` alone, over its own rows, and those rows."""
         g = self.groups[j]
         local = Group(
@@ -932,17 +932,17 @@ def _scaled(estimate, lo, hi, p, factor) -> dict | None:
 
 def report(
     xy: np.ndarray,
-    exposures: "dict[str, tuple[str, np.ndarray]]",
+    exposures: dict[str, tuple[str, np.ndarray]],
     target: np.ndarray,
-    controls: "dict[str, np.ndarray]",
+    controls: dict[str, np.ndarray],
     covariates: np.ndarray | None,
     labels: np.ndarray,
     *,
     criterion: str = "gcv",
-    checks: "list[str] | tuple[str, ...]" = (),
+    checks: list[str] | tuple[str, ...] = (),
     k: int = DEFAULT_K,
     step1_covariates: bool = False,
-    scales: "dict[str, dict] | None" = None,
+    scales: dict[str, dict] | None = None,
     n_boot: int = 1000,
     seed: int = 42,
     workers: int | None = None,

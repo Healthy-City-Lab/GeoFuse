@@ -299,17 +299,36 @@ class CgiMapTests(_Case):
 
     def test_a_study_without_its_grid_spacing_needs_a_resolution(self):
         code, out = self.geofuse(
-            "cgi-map", self.area, "--study", self.artifacts, "--ndvi",
-            self.inputs[0], "--gvi", self.inputs[2], "--plan",
+            "cgi-map",
+            self.area,
+            "--study",
+            self.artifacts,
+            "--ndvi",
+            self.inputs[0],
+            "--gvi",
+            self.inputs[2],
+            "--plan",
         )
         self.assertEqual(code, 2, out)
         self.assertIn("map_resolution_m", out)
 
     def test_a_formula_plans_one_map_per_year(self):
         code, out = self.geofuse(
-            "cgi-map", self.area, "--formula", self.formula, "--year", "2015",
-            "--year", "2018", "--ndvi", *self.inputs[:2], "--gvi", self.inputs[2],
-            "--map-resolution-m", "50", "--plan",
+            "cgi-map",
+            self.area,
+            "--formula",
+            self.formula,
+            "--year",
+            "2015",
+            "--year",
+            "2018",
+            "--ndvi",
+            *self.inputs[:2],
+            "--gvi",
+            self.inputs[2],
+            "--map-resolution-m",
+            "50",
+            "--plan",
         )
         self.assertEqual(code, 0, out)
         self.assertIn("cgi_map", out)

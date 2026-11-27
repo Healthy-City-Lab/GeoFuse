@@ -75,8 +75,10 @@ def latest_study(fusion_dir: str, name: str) -> str | None:
     for entry in entries:
         m = _STUDY_FOLDER.match(entry)
         folder = os.path.join(fusion_dir, entry)
-        if m and m["name"] == want and os.path.isfile(
-            os.path.join(folder, "results_bundle.json")
+        if (
+            m
+            and m["name"] == want
+            and os.path.isfile(os.path.join(folder, "results_bundle.json"))
         ):
             return folder
     return None

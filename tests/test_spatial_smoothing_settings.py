@@ -26,7 +26,6 @@ from geofuse import exposure_response, objective_scoring, settings
 from geofuse import spatial_basis as sb
 from geofuse.cli import commands as cli
 from geofuse.fusion import MetricFusionEngine
-from geofuse.jobs import runners
 
 
 def _field(n=600, seed=0, clusters=3):

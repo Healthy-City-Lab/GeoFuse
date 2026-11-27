@@ -6194,9 +6194,7 @@ def _render_fusion_results_body(output_dir: str) -> None:
     _render_decline_terms(results_view)
 
     # ── Composite map viewer ────────────────────────────────────
-    _render_composite_map_viewer(
-        results_view, engine, results.get("mode") == "multi"
-    )
+    _render_composite_map_viewer(results_view, engine, results.get("mode") == "multi")
     cgi_map_panel.render(
         results_view,
         output_dir,
@@ -6432,7 +6430,9 @@ def _fusion_settings(
     for ch in ("gvi", "ndvi"):
         for part in ("min", "max", "step"):
             table[f"{ch}_buffer_{part}_m"] = metric_state[f"{ch}_buffer_{part}"]
-        table[f"{ch}_ladder_spacing"] = metric_state.get(f"{ch}_ladder_spacing", "linear")
+        table[f"{ch}_ladder_spacing"] = metric_state.get(
+            f"{ch}_ladder_spacing", "linear"
+        )
         table[f"{ch}_ladder_rungs"] = int(metric_state.get(f"{ch}_ladder_rungs", 15))
     table["multi_objective_requested"] = bool(multi_objective)
     table["specificity_contrast"] = bool(specificity_contrast)
@@ -7170,7 +7170,9 @@ def render(output_dir: str) -> None:
                         name=os.path.splitext(target_display_name)[0],
                         target=tmp_target_path,
                         layer=target_layer_for_engine,
-                        band=int(st.session_state.get("fusion_target_band", target_band)),
+                        band=int(
+                            st.session_state.get("fusion_target_band", target_band)
+                        ),
                         vector=is_vector_target,
                         polygon=is_polygon_target_ui,
                         longitudinal=is_longitudinal,

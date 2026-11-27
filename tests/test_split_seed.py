@@ -22,7 +22,7 @@ import geopandas as gpd  # noqa: F401
 
 from geofuse import runfile, settings
 from geofuse.fusion import MetricFusionEngine
-from geofuse.jobs import plans, runners
+from geofuse.jobs import plans
 
 
 class TestSplitSeedSetting(unittest.TestCase):

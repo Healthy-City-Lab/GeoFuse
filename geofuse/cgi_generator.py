@@ -122,6 +122,7 @@ def _check(formula: Formula) -> Formula:
 def _fitting_formula(recorded: str | None, params: Mapping) -> str:
     """The registry formula whose weights ``params`` carry: the recorded name
     when they fit it, else the formula with the most weights present."""
+
     def fits(name: str) -> bool:
         return all(k in params for k in cgi_formulas.get_formula(name).weight_keys)
 

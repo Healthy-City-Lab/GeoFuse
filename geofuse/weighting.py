@@ -379,7 +379,7 @@ def delta_d(
     target,
     control,
     controls=None,
-    smooths: "dict | None" = None,
+    smooths: dict | None = None,
     weights=None,
     *,
     n_boot=0,

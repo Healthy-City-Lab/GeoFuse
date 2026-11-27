@@ -98,12 +98,12 @@ def _criteria(Y: np.ndarray, X: np.ndarray | None) -> list[dict]:
 
 def candidate_bases(
     xy: np.ndarray,
-    scales: "list[float] | tuple[float, ...]",
+    scales: list[float] | tuple[float, ...],
     *,
     eps_m: float | None = None,
     neighbours: int = sb.DEFAULT_NEIGHBOURS,
     min_component: int | None = sb.DEFAULT_MIN_COMPONENT,
-) -> "dict[float, sb.SpatialBasis]":
+) -> dict[float, sb.SpatialBasis]:
     """The fixed-scale basis at every scale on one set of clusters (gap
     ``eps_m``, default :data:`DEFAULT_EPS_M`)."""
     eps = float(eps_m) if eps_m else DEFAULT_EPS_M
@@ -123,7 +123,7 @@ def candidate_bases(
     }
 
 
-def _columns(basis: "sb.SpatialBasis") -> np.ndarray:
+def _columns(basis: sb.SpatialBasis) -> np.ndarray:
     if not basis.has_spatial:
         return np.empty((basis.n, 0))
     return basis.design(max(1, basis.max_df))
@@ -131,14 +131,14 @@ def _columns(basis: "sb.SpatialBasis") -> np.ndarray:
 
 def profile(
     xy: np.ndarray,
-    outcomes: "dict[str, np.ndarray]",
+    outcomes: dict[str, np.ndarray],
     covariates: np.ndarray | None,
-    scales: "list[float] | tuple[float, ...]",
+    scales: list[float] | tuple[float, ...],
     *,
     eps_m: float | None = None,
     neighbours: int = sb.DEFAULT_NEIGHBOURS,
     min_component: int | None = sb.DEFAULT_MIN_COMPONENT,
-    bases: "dict | None" = None,
+    bases: dict | None = None,
 ) -> list[dict]:
     """AIC-NE / BIC-NE of every outcome at every candidate.
 
@@ -210,7 +210,7 @@ def profile(
     return rows
 
 
-def chosen(rows: list[dict], outcome: str, criterion: str) -> "float | None | str":
+def chosen(rows: list[dict], outcome: str, criterion: str) -> float | None | str:
     """The scale ``criterion`` chose for ``outcome`` (``None`` = no smooth);
     ``"missing"`` when the profile holds no row of that outcome."""
     for r in rows:
@@ -287,7 +287,9 @@ def _loess(x: np.ndarray, y: np.ndarray, at: np.ndarray, span: float) -> np.ndar
         if regular.any():
             coef[regular] = np.linalg.solve(Ns[regular], rs[regular][..., None])[..., 0]
         if (~regular).any():
-            coef[~regular] = (np.linalg.pinv(Ns[~regular]) @ rs[~regular][..., None])[..., 0]
+            coef[~regular] = (np.linalg.pinv(Ns[~regular]) @ rs[~regular][..., None])[
+                ..., 0
+            ]
     out[:] = coef[:, 0]
     return out
 
@@ -392,7 +394,7 @@ def projection_weights(columns: np.ndarray):
     return lambda j: Q @ Q[j]
 
 
-def basis_labels(basis: "sb.SpatialBasis", n: int) -> np.ndarray:
+def basis_labels(basis: sb.SpatialBasis, n: int) -> np.ndarray:
     """Cluster label of every row of a block basis: rows sharing a non-zero
     column belong together (rows in no block get their own label)."""
     from geofuse import resampling

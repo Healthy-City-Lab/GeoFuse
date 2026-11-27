@@ -415,6 +415,7 @@ def prep_channel_source(
     ).astype(np.float64)
     return ("point", xy, metric[col].to_numpy(dtype=np.float32))
 
+
 def shared_gvi_geometry(veg_prep: tuple, ter_prep: tuple) -> np.ndarray | None:
     """The coordinates veg and terrain share, or ``None`` if they differ.
 
@@ -428,6 +429,7 @@ def shared_gvi_geometry(veg_prep: tuple, ter_prep: tuple) -> np.ndarray | None:
     if len(veg_xy) == 0 or not np.array_equal(veg_xy, ter_xy):
         return None
     return veg_xy
+
 
 def aggregate_pixel_channels(
     positions: np.ndarray,
@@ -482,9 +484,7 @@ def aggregate_pixel_channels(
 
     preps = {
         "veg": prep_channel_source(veg_src, "veg", utm_crs, all_points),
-        "terrain": prep_channel_source(
-            terrain_src, "terrain", utm_crs, all_points
-        ),
+        "terrain": prep_channel_source(terrain_src, "terrain", utm_crs, all_points),
         "ndvi": prep_channel_source(ndvi_src, "ndvi", utm_crs, all_points),
     }
     shared_xy = (
@@ -555,6 +555,7 @@ def aggregate_pixel_channels(
         return None
     return veg_out, ter_out, ndvi_out, gvi_out
 
+
 def _aggregate_in_threads(
     positions: np.ndarray,
     *,
@@ -585,8 +586,8 @@ def _aggregate_in_threads(
         bpos = positions[lo:hi]
         xy = point_xy_utm[bpos] if len(point_xy_utm) else None
         geoms = [entity_geoms_utm[i] for i in bpos]
-        veg_b, ter_b, ndvi_b, gvi_b, vsec, rsec = (
-            preaggregation.aggregate_entity_batch(state, point_xy=xy, geoms=geoms)
+        veg_b, ter_b, ndvi_b, gvi_b, vsec, rsec = preaggregation.aggregate_entity_batch(
+            state, point_xy=xy, geoms=geoms
         )
         return lo, hi, veg_b, ter_b, ndvi_b, gvi_b, vsec, rsec
 
@@ -609,15 +610,14 @@ def _aggregate_in_threads(
                 for fut in in_flight:
                     fut.cancel()
                 return False
-            done, in_flight = wait(
-                in_flight, timeout=0.5, return_when=FIRST_COMPLETED
-            )
+            done, in_flight = wait(in_flight, timeout=0.5, return_when=FIRST_COMPLETED)
             for fut in done:
                 on_result(fut.result())
                 nb = next(it, None)
                 if nb is not None:
                     in_flight.add(ex.submit(_compute, *nb))
     return True
+
 
 def _aggregate_in_processes(
     positions: np.ndarray,

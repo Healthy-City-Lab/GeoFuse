@@ -47,7 +47,7 @@ NO_STREETVIEW_KEY = (
 )
 
 
-def needs_streetview_key(spec: "JobSpec") -> bool:
+def needs_streetview_key(spec: JobSpec) -> bool:
     """Whether ``spec`` downloads street views through the API: a GVI job in
     ``api`` mode, or a CGI map job in ``api`` mode with a GVI to download."""
     if spec.kind in ("gvi", "gvi_column", "gvi_merge"):
@@ -591,9 +591,7 @@ def _cgi_map_files(step: _rf.Step, key: str, by_step: dict[str, list[JobSpec]]):
         _require_files(
             list(files.values())
             if isinstance(files, dict)
-            else files
-            if isinstance(files, list)
-            else [files]
+            else files if isinstance(files, list) else [files]
         )
     if not per_year:
         return {"": files}
@@ -1391,9 +1389,7 @@ def _build_cgi_map(
         "gvi": o["gvi"],
         **s,
     }
-    return Submission(
-        "cgi_map", spec.name, params, "submit_cgi_map_subprocess", kwargs
-    )
+    return Submission("cgi_map", spec.name, params, "submit_cgi_map_subprocess", kwargs)
 
 
 def build(

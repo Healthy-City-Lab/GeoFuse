@@ -24,8 +24,8 @@ import rasterio  # noqa: E402
 from rasterio.transform import from_origin  # noqa: E402
 from shapely.geometry import Point  # noqa: E402
 
-from geofuse import parallel, preaggregation  # noqa: E402
 from geofuse import fusion_helpers as fh  # noqa: E402
+from geofuse import parallel, preaggregation  # noqa: E402
 from geofuse.raster_sampling import LazyRasterArray  # noqa: E402
 
 CRS = "EPSG:32617"
@@ -171,9 +171,7 @@ class TestProcessPoolEquivalence(unittest.TestCase):
 
             preps = {
                 "veg": fh.prep_channel_source(veg, "veg", veg.crs, True),
-                "terrain": fh.prep_channel_source(
-                    terrain, "terrain", veg.crs, True
-                ),
+                "terrain": fh.prep_channel_source(terrain, "terrain", veg.crs, True),
                 "ndvi": fh.prep_channel_source(ndvi, "ndvi", veg.crs, True),
             }
             shared_xy = fh.shared_gvi_geometry(preps["veg"], preps["terrain"])
