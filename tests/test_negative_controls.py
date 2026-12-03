@@ -215,6 +215,8 @@ def _engine_stub(n_ent=400, n_test=100, seed=7, controls=("grip",)):
         _covariate_dummy_map={},
         test_data=full[full["polygon_id"] < n_test],
         spatial_adjust_method="none",
+        _basis="none",
+        _scoring_spatial_method="none",
     )
     eng.apply_fusion = lambda weights=None: applied
     eng._full_data_frame = lambda: full

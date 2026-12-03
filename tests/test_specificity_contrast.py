@@ -159,6 +159,7 @@ def _engine_stub(n_ent=400, n_test=120, seed=7, controls=("grip", "height")):
         test_data=full[full["polygon_id"] < n_test],
         _active_greenery_channel="cgi",
         spatial_adjust_method="none",
+        _basis="none",
     )
     eng.apply_fusion = lambda weights=None: frames[eng._active_greenery_channel]
     eng._full_data_frame = lambda: full
