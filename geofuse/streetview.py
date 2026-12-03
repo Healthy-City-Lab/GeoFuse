@@ -624,6 +624,14 @@ async def find_panorama_async(
     return _parse_metadata(await _get_text(session, _metadata_url(panoid, locale)))
 
 
+async def panorama_by_id_async(
+    panoid: str, session: aiohttp.ClientSession, locale: str = "en"
+) -> StreetViewPanorama | None:
+    """One panorama's metadata by id: its own position, date and captures.
+    Raises as :func:`find_panorama_async` does."""
+    return _parse_metadata(await _get_text(session, _metadata_url(panoid, locale)))
+
+
 # ────────────────────────────────────────────────────────────────────
 # API: download panorama image
 # ────────────────────────────────────────────────────────────────────

@@ -323,6 +323,7 @@ class GVIEngine:
     download_mode: str = "package"
     api_key: str | None = None
     log_points: bool = False
+    sample_at_panorama: bool = False
     # Set from the grid step by each run (``run_analysis``).
     search_radius_m: float = search_radius_m(75)
 
@@ -415,6 +416,27 @@ class GVIEngine:
                 pano, session, self.api_key, zoom=_DOWNLOAD_ZOOM
             )
         return gsv.get_panorama_async(pano, session, zoom=_DOWNLOAD_ZOOM)
+
+    async def _position(self, listed, capture, session, throttle) -> tuple:
+        """``(lat, lon, source)`` of the panorama a point uses: its own
+        position when it is the listed panorama or ``sample_at_panorama``
+        looks it up, else the listing panorama's."""
+        listing = (listed.lat, listed.lon, "listing")
+        if capture.id == listed.id:
+            return (listed.lat, listed.lon, "panorama")
+        if not self.sample_at_panorama or self.download_mode != "package":
+            return listing
+        try:
+            if throttle is not None:
+                await throttle.before_request()
+            own = await gsv.panorama_by_id_async(capture.id, session)
+        except Exception as e:
+            self._point_log(
+                f"  Position of {capture.id[:12]}… not found "
+                f"({type(e).__name__}); using the listing panorama's"
+            )
+            return listing
+        return listing if own is None else (own.lat, own.lon, "panorama")
 
     async def _search_and_resolve(
         self,
@@ -560,6 +582,11 @@ class GVIEngine:
         pid = download_pano.id
         pano_date_str = _format_pano_date(pano_date)
         short = pid[:12]
+        positions = self.__dict__.setdefault("_pano_positions", {})
+        if pid not in positions:
+            positions[pid] = await self._position(
+                pano, download_pano, session, throttle
+            )
 
         # Cache lookups (run-local fail set + persistent success cache)
         if pid in failed_panos:
@@ -966,6 +993,14 @@ class GVIEngine:
             # list — and every output format built from it — only ever holds
             # points with real data. Progress still counts every attempt.
             if result_callback and result.get("pano_id") is not None:
+                position = self.__dict__.get("_pano_positions", {}).get(
+                    result["pano_id"]
+                )
+                (
+                    result["pano_lat"],
+                    result["pano_lon"],
+                    result["pano_position"],
+                ) = position or (None, None, None)
                 result_callback(result)
             async with completed_lock:
                 completed += 1
@@ -1245,6 +1280,7 @@ class GVIEngine:
         batch_wait_ms=None,
         precision=None,
         log_points=False,
+        sample_at_panorama=False,
     ):
         """Segment the panorama nearest each point and record its GVI.
 
@@ -1264,8 +1300,17 @@ class GVIEngine:
         The log gets a summary of the progress at most every 30 s and the
         warnings and errors; ``log_points`` adds a DEBUG line for every point
         searched and every panorama downloaded, segmented or saved.
+
+        Every result records where its panorama was taken: ``pano_lat`` /
+        ``pano_lon`` and ``pano_position`` (``panorama``: the capture's own
+        position; ``listing``: the position of the panorama whose metadata
+        listed this historical capture). With ``sample_at_panorama`` a
+        historical capture's own position is looked up, one more request per
+        capture.
         """
         self.last_run_stats = None
+        self.sample_at_panorama = bool(sample_at_panorama)
+        self._pano_positions: dict = {}
         self.log_points = bool(log_points)
         self.search_radius_m = search_radius_m(step)
         _log("INFO", f"Starting Analysis (Resume Index: {start_index})...")

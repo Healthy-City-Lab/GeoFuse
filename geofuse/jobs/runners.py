@@ -229,6 +229,7 @@ def run_gvi(
         batch_wait_ms=run_args.get("batch_wait_ms"),
         precision=run_args.get("precision"),
         log_points=bool(run_args.get("log_points")),
+        sample_at_panorama=bool(run_args.get("sample_at_panorama")),
     )
 
     if ctx.is_cancelled():
@@ -329,6 +330,24 @@ def _write_gvi_outputs(
     grid_crs_wkt = meta.get("grid_crs_wkt")
     clusters = meta.get("clusters") or []
 
+    # At panorama positions: one row per panorama, where it was taken; the
+    # grid point that found it stays in ``lat`` / ``lon``.
+    at_panorama = (capture or {}).get("sample_positions") == "panorama"
+    if at_panorama and "pano_lat" in res_df.columns:
+        res_df = res_df.drop_duplicates("pano_id")
+        placed = res_df["pano_lat"].notna() & res_df["pano_lon"].notna()
+        pano_pts = gpd.points_from_xy(
+            res_df["pano_lon"].where(placed, 0.0),
+            res_df["pano_lat"].where(placed, 0.0),
+            crs="EPSG:4326",
+        ).to_crs(res_df.crs)
+        res_df = res_df.set_geometry(
+            gpd.GeoSeries(pano_pts, index=res_df.index).where(
+                placed, res_df.geometry
+            ),
+            crs=res_df.crs,
+        )
+
     # All GVI outputs land in the toolbox-selected planar CRS so cells stay
     # square in metres across the entire study area. Falls back to EPSG:4326
     # only when the runner is invoked without clustered-grid metadata
@@ -352,7 +371,13 @@ def _write_gvi_outputs(
                 f"GeoPackage is preferred for re-reading.",
             )
 
-    if save_geotiff:
+    if save_geotiff and at_panorama:
+        _log_gvi(
+            "WARN",
+            "GeoTIFF tiles hold one value per grid cell; samples at panorama "
+            "positions are written to the GeoPackage / GeoJSON only.",
+        )
+    elif save_geotiff:
         if not clusters:
             _log_gvi(
                 "WARN",
@@ -474,6 +499,9 @@ def _capture_settings(mode: str, target_year, run_args: Mapping) -> dict:
         "month_window": list(window) if window else None,
         "month_policy": (
             (run_args.get("month_policy") or "exclude") if window else None
+        ),
+        "sample_positions": (
+            "panorama" if run_args.get("sample_at_panorama") else "grid"
         ),
     }
     if run_args.get("preset"):
@@ -708,6 +736,7 @@ def run_gvi_column(
             batch_wait_ms=run_args.get("batch_wait_ms"),
             precision=run_args.get("precision"),
             log_points=bool(run_args.get("log_points")),
+            sample_at_panorama=bool(run_args.get("sample_at_panorama")),
         )
         done_points += len(pts)
         if ctx.is_cancelled():
