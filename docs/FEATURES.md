@@ -23,6 +23,10 @@ tiles, GeoJSON, and the raw panoramas and segmentation masks.
 - Sources Google Street View panoramas over the study area and labels each with
   a DeepLabV3+ model trained on the Cityscapes classes. GVI is the share of
   pixels classed vegetation plus terrain.
+- Each grid point takes the nearest panorama within half its cell's diagonal
+  (14 m on a 20 m grid, 35 m on the default 50 m): far enough to reach every
+  corner of the point's own cell, and no further, so a panorama that belongs
+  to a neighbouring point is not taken twice.
 - Two download modes, giving the same equirectangular images. **Package**
   (the default) needs no key: it reads Google Maps' own coverage and panorama
   endpoints, sees every historical capture, and is free. **API** uses Google's

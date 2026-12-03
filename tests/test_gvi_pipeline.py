@@ -9,6 +9,7 @@ the run records each stage's counts.
 """
 
 import asyncio
+import math
 import os
 import sys
 import threading
@@ -97,9 +98,11 @@ def _points(n: int) -> gpd.GeoDataFrame:
 class _Case(unittest.TestCase):
     def setUp(self):
         self.downloads: list[str] = []
+        self.radii: list[float] = []
         self.shared_every = 1  # point i -> panorama i // shared_every
 
         async def find(lat, lon, session, radius=50.0, **_):
+            self.radii.append(radius)
             await asyncio.sleep(0.001)
             i = round((lon + 114.0) / 0.001)
             return sv.StreetViewPanorama(
@@ -136,6 +139,12 @@ class _Case(unittest.TestCase):
 
 
 class PipelineTests(_Case):
+    def test_the_search_reaches_half_the_cell_diagonal(self):
+        self.run_engine(_Model(), n=5, step=20)
+        self.assertEqual(len(self.radii), 5)
+        for r in self.radii:
+            self.assertAlmostEqual(r, 20 * math.sqrt(2) / 2)
+
     def test_values_do_not_depend_on_batch_or_pool_size(self):
         runs = [
             self.run_engine(_Model(), batch_size=b, download_concurrency=c)[1]

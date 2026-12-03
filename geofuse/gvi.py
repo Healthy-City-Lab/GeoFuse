@@ -1,4 +1,5 @@
 import asyncio
+import math
 import os
 import time
 import warnings
@@ -142,8 +143,14 @@ def _progress_summary(stats: dict, done: int, elapsed: float, throttled: int) ->
     )
 
 
-# Search radius (metres) for find_panorama_async around each grid point.
-_SEARCH_RADIUS_M = 50.0
+
+
+def search_radius_m(step_m: float) -> float:
+    """The panorama search radius of a grid of ``step_m`` metres: the cell's
+    half-diagonal, which reaches every corner of a point's own cell, while a
+    panorama further out is nearer to another grid point."""
+    return float(step_m) * math.sqrt(2.0) / 2.0
+
 # Seconds between the INFO summaries of a run's progress. The lines about
 # single points and panoramas are DEBUG, logged only with ``log_points``.
 _SUMMARY_EVERY_S = 30.0
@@ -316,6 +323,8 @@ class GVIEngine:
     download_mode: str = "package"
     api_key: str | None = None
     log_points: bool = False
+    # Set from the grid step by each run (``run_analysis``).
+    search_radius_m: float = search_radius_m(75)
 
     def __init__(
         self, model_path=None, download_mode="package", device="cuda", api_key=None
@@ -393,9 +402,11 @@ class GVIEngine:
         """The search request for this engine's download mode."""
         if self.download_mode == "api":
             return gsv.find_panorama_api_async(
-                lat, lon, session, self.api_key, radius=_SEARCH_RADIUS_M
+                lat, lon, session, self.api_key, radius=self.search_radius_m
             )
-        return gsv.find_panorama_async(lat, lon, session, radius=_SEARCH_RADIUS_M)
+        return gsv.find_panorama_async(
+            lat, lon, session, radius=self.search_radius_m
+        )
 
     def _fetch(self, pano, session: aiohttp.ClientSession):
         """The download request for this engine's download mode."""
@@ -504,7 +515,7 @@ class GVIEngine:
 
         if pano is None:
             self._point_log(
-                f"  Point {idx}: no panoramas within {_SEARCH_RADIUS_M:.0f} m"
+                f"  Point {idx}: no panoramas within {self.search_radius_m:.0f} m"
             )
             miss = self._empty_result(pt, search_lat, search_lon)
             miss[CAPTURE_STATUS_KEY] = NO_PANORAMA
@@ -1256,7 +1267,13 @@ class GVIEngine:
         """
         self.last_run_stats = None
         self.log_points = bool(log_points)
+        self.search_radius_m = search_radius_m(step)
         _log("INFO", f"Starting Analysis (Resume Index: {start_index})...")
+        _log(
+            "INFO",
+            f"Panorama search radius {self.search_radius_m:.1f} m "
+            f"(half the diagonal of the {float(step):g} m grid cell)",
+        )
         if precision is not None:
             self.segmenter.precision = precision
         if target_year is not None:
