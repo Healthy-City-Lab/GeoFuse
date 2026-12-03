@@ -29,7 +29,7 @@ off.
 | Path | Contents |
 | --- | --- |
 | `[name]_gvi.gpkg` | Canonical point layer (`gvi_samples`) in the planar CRS |
-| `[name]_gvi.json` | Sidecar: grid CRS, step, anchor, cluster count, distortion, and the capture rule (`capture_mode`, `target_year`, `max_year_diff`, `month_window`, `month_policy`) with what became of the grid points (`n_grid_points` = `n_sampled` + `n_no_panorama` + `n_no_capture_in_window` + `n_failed`; the window misses also split into `n_no_capture_in_year_window` / `n_no_capture_in_month_window`; a merge of shards sums them) and per-year / per-month counts of the captures used (`capture_years`, `capture_months`, each summing to `n_sampled`), and `throughput`: the run's stage counts and rates (`searched`, `cache_hits`, `downloads`, `segmented`, `gpu_batches`, `gpu_busy_share`, `throttle_events`, the per-second rates, `download_concurrency`, `batch_size`, the `precision` the model ran at, whether a `cuda_graph` was used, and the `download_mode`, `package` or `api`); a merge of shards lists each shard's under `throughput.shards` |
+| `[name]_gvi.json` | Sidecar: grid CRS, step, anchor, cluster count, distortion, and the capture rule (`capture_mode`, `target_year`, `max_year_diff`, `month_window`, `month_policy`, `sample_positions`: `grid` or `panorama`) with what became of the grid points (`n_grid_points` = `n_sampled` + `n_no_panorama` + `n_no_capture_in_window` + `n_failed`; the window misses also split into `n_no_capture_in_year_window` / `n_no_capture_in_month_window`; a merge of shards sums them) and per-year / per-month counts of the captures used (`capture_years`, `capture_months`, each summing to `n_sampled`), and `throughput`: the run's stage counts and rates (`searched`, `cache_hits`, `downloads`, `segmented`, `gpu_batches`, `gpu_busy_share`, `throttle_events`, the per-second rates, `download_concurrency`, `batch_size`, the `precision` the model ran at, whether a `cuda_graph` was used, and the `download_mode`, `package` or `api`); a merge of shards lists each shard's under `throughput.shards` |
 | `[name]_gvi_tiles/` | One dense GeoTIFF per cluster, band 1 vegetation, band 2 terrain, plus an index |
 | `[name]_gvi.geojson` | The same points in EPSG:4326 for web maps |
 | `[name]_temporal_gvi/` | Per-year mode: one full output set per year |
@@ -43,9 +43,15 @@ Fields in `gvi_samples`:
 | `gvi_veg` | Vegetation share of panorama pixels (Cityscapes class 8) |
 | `gvi_ter` | Terrain share of panorama pixels (Cityscapes class 9) |
 | `pano_id`, `pano_date` | Source panorama and its capture date (`YYYY-MM`) |
-| `lat`, `lon` | Panorama coordinates |
+| `lat`, `lon` | The grid point that found the panorama (WGS84) |
+| `pano_lat`, `pano_lon` | Where the panorama was taken (WGS84) |
+| `pano_position` | `panorama` (the capture's own position) or `listing` (a historical capture placed at the panorama whose metadata listed it; a run with `sample_at_panorama` looks its own position up) |
 | `row`, `col` | Position on the shared anchored grid |
 | `cluster_id` | Spatial cluster |
+
+With `sample_at_panorama` (**Save at Panorama Positions**) each row sits where
+its panorama was taken, and a panorama found from several grid points appears
+once; GeoTIFF tiles, which hold one value per grid cell, are not written.
 
 `gvi_veg` and `gvi_ter` are independent, non-overlapping classes. Add them for a
 combined index.

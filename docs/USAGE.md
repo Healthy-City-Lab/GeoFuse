@@ -573,6 +573,12 @@ events. Warnings and errors appear as they happen. `log_points`
 point and panorama, for debugging; the log then grows with the number of
 points.
 
+`sample_at_panorama` (**Save at Panorama Positions**, `--sample-at-panorama`)
+writes each sample where its panorama was taken instead of at the grid point
+that found it, one row per panorama. A historical capture's position costs one
+more request; without the option it takes the position of the panorama that
+listed it.
+
 Per-job logs are written in full to `logs/jobs/<job_id>.log`; the in-app view
 keeps only the last 100 lines.
 

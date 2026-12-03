@@ -27,6 +27,8 @@ tiles, GeoJSON, and the raw panoramas and segmentation masks.
   (14 m on a 20 m grid, 35 m on the default 50 m): far enough to reach every
   corner of the point's own cell, and no further, so a panorama that belongs
   to a neighbouring point is not taken twice.
+- Samples sit at their grid points by default; **Save at Panorama Positions**
+  writes each where its panorama was taken, one row per panorama.
 - Two download modes, giving the same equirectangular images. **Package**
   (the default) needs no key: it reads Google Maps' own coverage and panorama
   endpoints, sees every historical capture, and is free. **API** uses Google's
