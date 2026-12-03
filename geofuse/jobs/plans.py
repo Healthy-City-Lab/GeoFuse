@@ -479,7 +479,8 @@ def _channel_files(
             f"[[fusion]] {step.name}: no {key.upper()} file for "
             f"{', '.join(missing)} (years / waves found: {', '.join(waves)})."
         )
-    return {w: files[w] for w in waves}
+    # Waves first; further labels are the periods exposure locations name.
+    return {**{w: files[w] for w in waves}, **files}
 
 
 def _expand_fusion(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[JobSpec]:
@@ -537,6 +538,8 @@ def _expand_fusion(step: _rf.Step, by_step: dict[str, list[JobSpec]]) -> list[Jo
     }
     if i["waves"]:
         _require_files([w["file"] for w in i["waves"]])
+    if i.get("locations"):
+        _require_files([i["locations"]])
     options = {
         **{k: v for k, v in i.items() if k not in ("ndvi", "gvi")},
         "target": target,
@@ -1330,6 +1333,17 @@ def _build_fusion(spec: JobSpec) -> Submission:
     extras = {
         key: s[key] for key, default in _FUSION_EXTRAS.items() if s[key] != default
     }
+    # Exposure locations (run files only), passed when given.
+    located = {
+        "exposure_locations": o.get("locations"),
+        "exposure_id_column": o.get("location_id_column"),
+        "exposure_weight_column": o.get("location_weight_column"),
+        "exposure_period_column": o.get("location_period_column"),
+        "exposure_wave_column": o.get("location_wave_column"),
+        "exposure_category_column": o.get("location_category_column"),
+        "exposure_categories": list(o.get("location_categories") or []) or None,
+    }
+    extras.update({k: v for k, v in located.items() if v})
     run_kwargs = {
         "target_path": target,
         "target_features_geojson": tuple(o["outcomes"]) if vector else (),

@@ -84,6 +84,15 @@ class RunFileError(ValueError):
 # ────────────────────────────────────────────────────────────────────
 
 _COMMON_INPUTS = ("name", "preset", "output_dir", "depends_on")
+#: Columns of a fusion step's exposure locations (the target's own, or the
+#: ``locations`` file's).
+LOCATION_COLUMNS = (
+    "location_id_column",
+    "location_weight_column",
+    "location_period_column",
+    "location_wave_column",
+    "location_category_column",
+)
 INPUTS: dict[str, tuple[str, ...]] = {
     "ndvi": _COMMON_INPUTS
     + ("study_area", "merge", "ranges", "specific_dates", "year_column"),
@@ -109,6 +118,9 @@ INPUTS: dict[str, tuple[str, ...]] = {
         "assign_by",
         "ndvi",
         "gvi",
+        "locations",
+        *LOCATION_COLUMNS,
+        "location_categories",
     ),
     "cgi_map": _COMMON_INPUTS
     + ("area", "study", "outcome", "formula", "years", "ndvi", "gvi"),
@@ -699,6 +711,23 @@ def _fusion_inputs(raw: dict, settings: dict, base: Path) -> dict:
         if value is not None and (not isinstance(value, str) or not value):
             raise RunFileError(f"'{key}' must be a column name, not {value!r}.")
         out[key] = value
+    for key in LOCATION_COLUMNS:
+        value = raw.get(key)
+        if value is not None and (not isinstance(value, str) or not value):
+            raise RunFileError(f"'{key}' must be a column name, not {value!r}.")
+        out[key] = value
+    out["location_categories"] = _strings(
+        raw.get("location_categories") or [], "location_categories"
+    )
+    locations = raw.get("locations")
+    out["locations"] = (
+        None if locations is None else _path(locations, base, "locations")
+    )
+    located = [k for k in (*LOCATION_COLUMNS[1:], "location_categories") if raw.get(k)]
+    if (located or locations is not None) and not out["location_id_column"]:
+        raise RunFileError("Exposure locations need 'location_id_column'.")
+    if out["location_categories"] and not out["location_category_column"]:
+        raise RunFileError("'location_categories' needs 'location_category_column'.")
     assign_by = raw.get("assign_by", "year")
     if assign_by not in ASSIGN_BY:
         raise RunFileError(f"'assign_by' must be one of {list(ASSIGN_BY)}.")

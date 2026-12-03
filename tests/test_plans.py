@@ -375,6 +375,51 @@ class BuildTests(_Case):
             run["posterior_priors"], {"mu_center": {"ndvi": 6.9}, "beta_scale": 0.5}
         )
 
+    def test_exposure_locations_reach_the_run_with_their_period_files(self):
+        for name in ("n15.tif", "n18.tif", "n7.tif"):
+            open(os.path.join(self.dir, name), "w").close()
+        (fusion,) = self.expand(
+            """
+            [[fusion]]
+            target = "cohort.gpkg"
+            outcomes = ["cesd"]
+            mode = "year-aware"
+            date_column = "visit"
+            ndvi = {2015 = "n15.tif", 2018 = "n18.tif", "2015-07" = "n7.tif"}
+            gvi = {2015 = "gvi.gpkg", 2018 = "gvi.gpkg", "2015-07" = "gvi.gpkg"}
+            locations = "city.gpkg"
+            location_id_column = "pid"
+            location_weight_column = "minutes"
+            location_period_column = "period"
+            location_category_column = "kind"
+            location_categories = ["home", "walk"]
+            """
+        )
+        self.assertEqual(
+            list(fusion.options["ndvi_files"]), ["2015", "2018", "2015-07"]
+        )
+        run = plans.build(fusion).kwargs["run_kwargs"]
+        self.assertEqual(run["exposure_locations"], os.path.join(self.dir, "city.gpkg"))
+        self.assertEqual(run["exposure_id_column"], "pid")
+        self.assertEqual(run["exposure_period_column"], "period")
+        self.assertEqual(run["exposure_categories"], ["home", "walk"])
+        self.assertNotIn("exposure_wave_column", run)
+
+    def test_location_columns_need_the_id_column(self):
+        from geofuse.runfile import RunFileError
+
+        with self.assertRaises((RunFileError, plans.PlanError)):
+            self.expand(
+                """
+                [[fusion]]
+                target = "cohort.gpkg"
+                outcomes = ["cesd"]
+                ndvi = "ndvi_2015.tif"
+                gvi = "gvi.gpkg"
+                location_weight_column = "minutes"
+                """
+            )
+
     def test_gvi_log_points_reaches_the_run(self):
         step = '[[gvi]]\nstudy_area = "city.gpkg"\n'
         (quiet,) = self.expand(step)
