@@ -1200,6 +1200,7 @@ _FUSION_EXTRAS = {
     "report_effects_bootstrap": 2000,
     "report_effects_permutations": 1000,
     "report_paired_bootstrap": 2000,
+    "posterior_priors": None,
 }
 
 

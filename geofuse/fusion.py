@@ -451,6 +451,7 @@ class MetricFusionEngine:
         comparator_columns: list[str] | None = None,
         weight_column: str | None = None,
         weight_search: bool = False,
+        posterior_priors: dict | None = None,
         null_group_column: str | None = None,
         spatial_adjust_df: "list[int] | tuple[int, ...] | None" = None,
         spatial_adjust_criterion: str = "aic",
@@ -551,6 +552,11 @@ class MetricFusionEngine:
             weight_search: the search itself (residualising, sweep,
                 posterior and its null refits) weighted by
                 ``weight_column``: a weighted likelihood. Linear form only.
+            posterior_priors: priors of the index posterior
+                (``bayesian_index.PRIOR_KEYS``), per-channel keys as numbers
+                or ``{channel: number}`` tables; every posterior of the study
+                (the CGI, each single channel, null refits, re-tunes and
+                repeated splits) uses them. ``None`` keeps the defaults.
             null_group_column: a target column (numeric or labels)
                 whose areas the spatial null outcomes permute their means
                 across; carried with its own values, never tuned on.
@@ -934,6 +940,8 @@ class MetricFusionEngine:
         if self.weight_search and not self.weight_column:
             raise ValueError("weight_search needs a weight_column.")
         self.null_group_column: str | None = null_group_column or None
+        self.posterior_priors: dict | None = dict(posterior_priors or {}) or None
+        bayesian_index.priors_for_channels(self.posterior_priors, ())
         # Spatial+ (penalized smooths per group) and the scale selection.
         from . import spatial_plus as _sp
 
@@ -3308,6 +3316,7 @@ class MetricFusionEngine:
         outcome: str | None = None,
         warm_start: bool = False,
         synergy_warm_start: bool = False,
+        priors: dict | None = None,
     ) -> dict:
         """Select the CGI configuration from data, then quantify it.
 
@@ -3328,6 +3337,8 @@ class MetricFusionEngine:
         what :meth:`retune_concordance` uses; entities missing it are dropped.
         ``radius_prior`` (``bayesian_index.RADIUS_PRIORS``) ties the radius
         kernel's prior to the listed rungs or to the range they span.
+        ``priors`` replaces the engine's ``posterior_priors`` for this fit; the
+        posterior records the priors it used under ``priors``.
 
         With ``spatial_tune_scale_m`` every stage residualises on the
         covariates and the smooth at that scale (:meth:`_search_covariates`),
@@ -3526,6 +3537,12 @@ class MetricFusionEngine:
         if cancelled():
             raise JobCancelled("Index posterior cancelled by user.")
         t_post = time.perf_counter()
+        fit_priors = bayesian_index.priors_for_channels(
+            getattr(self, "posterior_priors", None) if priors is None else priors,
+            index_channels,
+        )
+        if fit_priors:
+            _log("INFO", f"Posterior priors set: {sorted(fit_priors)}.")
         posterior_kw = dict(
             channels=index_channels,
             channel_index=channel_index,
@@ -3544,6 +3561,7 @@ class MetricFusionEngine:
             radius_prior=radius_prior,
             entities=entities,
             design=design,
+            priors=fit_priors,
         )
         start, source, reference = self._posterior_start(
             res.form,
@@ -3561,6 +3579,7 @@ class MetricFusionEngine:
                 aggregator=aggregator,
                 radius_prior=radius_prior,
                 entities=entities,
+                priors=fit_priors,
             ),
             n_terms=len(cgi_formulas.synergy_combos(len(index_channels))),
         )
@@ -4026,7 +4045,9 @@ class MetricFusionEngine:
         :func:`geofuse.validation.plasmode_recovery` with the study's channels
         and ladders; ``kwargs`` pass through (``reps``, ``partial_r2``,
         ``scenarios``, ``pipeline_kwargs``, ``seed``, ...). With ``out_dir`` the
-        tidy table and the JSON bundle are written there too.
+        tidy table and the JSON bundle are written there too. The posteriors
+        use the engine's ``posterior_priors`` unless ``pipeline_kwargs`` sets
+        ``priors``.
         """
         from . import validation
 
@@ -4038,6 +4059,14 @@ class MetricFusionEngine:
         keep = np.isfinite(scan[:, measured]).all(1)
         if cov is not None and np.size(cov):
             keep &= np.isfinite(np.asarray(cov, dtype=np.float64)).all(1)
+        pipeline = dict(kwargs.pop("pipeline_kwargs", None) or {})
+        pipeline.setdefault(
+            "priors",
+            bayesian_index.priors_for_channels(
+                getattr(self, "posterior_priors", None), channels
+            ),
+        )
+        kwargs["pipeline_kwargs"] = pipeline
         result = validation.plasmode_recovery(
             X[keep],
             None if cov is None or not np.size(cov) else np.asarray(cov)[keep],

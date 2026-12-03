@@ -357,6 +357,23 @@ class BuildTests(_Case):
         run = plans.build(fusion).kwargs["run_kwargs"]
         self.assertEqual(run["report_paired_bootstrap"], 500)
         self.assertNotIn("report_effects_bootstrap", run)
+        self.assertNotIn("posterior_priors", run)
+
+    def test_posterior_priors_reach_the_run(self):
+        (fusion,) = self.expand(
+            """
+            [[fusion]]
+            target = "cohort.gpkg"
+            outcomes = ["cesd"]
+            ndvi = "ndvi_2015.tif"
+            gvi = "gvi.gpkg"
+            posterior_priors = { mu_center = { ndvi = 6.9 }, beta_scale = 0.5 }
+            """
+        )
+        run = plans.build(fusion).kwargs["run_kwargs"]
+        self.assertEqual(
+            run["posterior_priors"], {"mu_center": {"ndvi": 6.9}, "beta_scale": 0.5}
+        )
 
     def test_gvi_log_points_reaches_the_run(self):
         step = '[[gvi]]\nstudy_area = "city.gpkg"\n'

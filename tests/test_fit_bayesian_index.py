@@ -158,6 +158,36 @@ class TestFitBayesianIndexWiring(unittest.TestCase):
         self.assertAlmostEqual(sum(self.params[k] for k in keys), 100.0, places=2)
 
 
+class TestEnginePriorsReachThePosterior(unittest.TestCase):
+    def test_channel_named_priors_are_used_and_recorded(self):
+        self.addCleanup(
+            setattr, parallel, "process_worker_count", parallel.process_worker_count
+        )
+        parallel.process_worker_count = lambda *a, **k: 1
+        eng = _stub_engine()
+        eng.posterior_priors = {"mu_center": {"gvi": np.log(300.0)}, "mu_scale": 0.05}
+        params = MetricFusionEngine.fit_bayesian_index(
+            eng,
+            "r2",
+            forms=("linear",),
+            sweep_splits=3,
+            reps=0,
+            shuffles=0,
+            gain_splits=0,
+            null_runs=0,
+            draws=100,
+            warmup=100,
+            chains=1,
+        )
+        post = params["__posterior__"]
+        center, _ = bayesian_index._radius_prior(RADII, "rungs")
+        self.assertAlmostEqual(post["priors"]["mu_center"][1], np.log(300.0))
+        self.assertAlmostEqual(post["priors"]["mu_center"][0], center)
+        self.assertEqual(post["priors"]["mu_scale"], [0.05, 0.05])
+        # gvi's kernel peak is held at 300 m by its prior.
+        self.assertLess(abs(post["peak_radius_mean"][1] / 300.0 - 1.0), 0.1)
+
+
 class TestLinearRunRecordsRawWeights(unittest.TestCase):
     """A linear study's weights apply to the raw channel values."""
 

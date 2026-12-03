@@ -352,5 +352,28 @@ class ChainSettingTests(unittest.TestCase):
         )
 
 
+class PosteriorPriorsSettingTests(unittest.TestCase):
+    def test_the_setting_validates_and_reads_json(self):
+        from geofuse import bayesian_index
+
+        s = settings.SCHEMAS["fusion"]["posterior_priors"]
+        self.assertEqual(
+            s.check("posterior_priors", '{"mu_center": {"ndvi": 6.2}}'),
+            {"mu_center": {"ndvi": 6.2}},
+        )
+        for bad in (
+            {"mu_center": {"water": 6.0}},
+            {"beta_scale": {"ndvi": 1.0}},
+            {"sigma_scale": 0},
+            {"nope": 1.0},
+            "not json",
+        ):
+            with self.assertRaises(settings.SettingError, msg=bad):
+                s.check("posterior_priors", bad)
+        self.assertEqual(settings.PRIOR_KEYS, bayesian_index.PRIOR_KEYS)
+        self.assertEqual(settings.CHANNEL_PRIOR_KEYS, bayesian_index.CHANNEL_PRIOR_KEYS)
+
+
+
 if __name__ == "__main__":
     unittest.main()

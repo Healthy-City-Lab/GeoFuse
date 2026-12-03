@@ -34,7 +34,10 @@ class Setting:
     when ``ordered``), ``text``, ``floatmap`` (positive numbers by name, given
     as a table or as ``"name=value, name=value"`` text, stored as a table) or
     ``chains`` (NDVI aggregation chains: ``{name, steps}`` tables or
-    ``"name: op, op"`` lines, stored as tables). A ``None`` default marks
+    ``"name: op, op"`` lines, stored as tables) or ``priors`` (posterior
+    priors: a table of :data:`PRIOR_KEYS`, per-channel keys as a number or a
+    ``{channel: number}`` table; JSON text on the command line). A ``None``
+    default marks
     an optional setting whose absence has a meaning of its own (given in
     ``help``). ``auto_zero`` marks a number whose 0 means "work it out" and is
     stored as ``None``, the way the tabs read a 0 in those fields. ``step``
@@ -91,6 +94,8 @@ class Setting:
                 return check_chains(value)
             except ChainError as exc:
                 raise SettingError(f"'{key}': {exc}") from None
+        if self.kind == "priors":
+            return _priors(key, value)
         raise AssertionError(self.kind)
 
     def _int_list(self, key: str, value: Any) -> list[int]:
@@ -161,6 +166,50 @@ class Setting:
         return int(value) if whole else float(value)
 
 
+def _priors(key: str, value: Any) -> dict:
+    """A ``priors`` setting as stored: ``{prior: number | {channel: number}}``."""
+    if isinstance(value, str):
+        import json
+
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise SettingError(
+                f"'{key}' must be a JSON table, e.g. '{{\"mu_center\": 6.2}}'."
+            ) from None
+    if not isinstance(value, Mapping):
+        raise SettingError(f"'{key}' must be a table of priors.")
+    channels = {c for chs in CHANNEL_SETS.values() for c in chs}
+    out: dict = {}
+    for name, given in value.items():
+        where = f"{key}.{name}"
+        if name not in PRIOR_KEYS:
+            raise SettingError(f"'{where}' is not a prior; one of {PRIOR_KEYS}.")
+        if isinstance(given, Mapping):
+            if name not in CHANNEL_PRIOR_KEYS:
+                raise SettingError(f"'{where}' takes one number, not a table.")
+            bad = sorted(set(given) - channels)
+            if bad:
+                raise SettingError(f"'{where}' names unknown channels {bad}.")
+            out[name] = {
+                str(c): _prior_number(f"{where}.{c}", name, v)
+                for c, v in given.items()
+            }
+        else:
+            out[name] = _prior_number(where, name, given)
+    return out
+
+
+def _prior_number(where: str, name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SettingError(f"'{where}' must be a number, not {value!r}.")
+    if value != value or abs(value) == float("inf"):
+        raise SettingError(f"'{where}' must be a finite number.")
+    if name not in ("mu_center", "kw_loc") and value <= 0:
+        raise SettingError(f"'{where}' must be above 0, not {value}.")
+    return float(value)
+
+
 def _bool(default: bool, help: str = "") -> Setting:
     return Setting("bool", default, help=help)
 
@@ -189,6 +238,28 @@ CLOUD_HANDLINGS = ("scene_filter", "pixel_only", "scene_only")
 LADDER_SPACINGS = ("linear", "log")
 #: ``geofuse.bayesian_index.RADIUS_PRIORS``.
 RADIUS_PRIORS = ("rungs", "range")
+#: ``geofuse.bayesian_index.PRIOR_KEYS`` and ``CHANNEL_PRIOR_KEYS``.
+PRIOR_KEYS = (
+    "mu_center",
+    "mu_scale",
+    "kw_loc",
+    "kw_scale",
+    "radius_concentration",
+    "aggregator_concentration",
+    "weight_concentration",
+    "interaction_concentration",
+    "beta_scale",
+    "sigma_scale",
+    "sigma_u_scale",
+)
+CHANNEL_PRIOR_KEYS = (
+    "mu_center",
+    "mu_scale",
+    "kw_loc",
+    "kw_scale",
+    "aggregator_concentration",
+    "weight_concentration",
+)
 #: ``geofuse.exposure.KERNELS``.
 EXPOSURE_KERNELS = ("none", "uniform", "linear", "gaussian")
 #: ``geofuse.bayesian_index.FORMS``, plus ``sweep`` (fit both, keep the better).
@@ -497,6 +568,13 @@ FUSION: dict[str, Setting] = {
     "index_form": _choice("sweep", INDEX_FORMS, "Functional form; sweep fits both."),
     "sweep_splits": _int(40, 5, 200, "Held-out splits each candidate is scored on."),
     "radius_prior": _choice("rungs", RADIUS_PRIORS, "Distance-of-influence prior."),
+    "posterior_priors": Setting(
+        "priors",
+        None,
+        help="Priors of the index posterior (mu_center in log metres, "
+        "weight_concentration, ...); per-channel ones as {channel = value}; "
+        "unset = the defaults.",
+    ),
     "gvi_min_coverage": Setting(
         "float",
         0.95,

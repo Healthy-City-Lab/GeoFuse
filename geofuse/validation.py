@@ -193,6 +193,7 @@ def _replicate(task) -> dict:
         radius_kernel=cfg["radius_kernel"],
         aggregator=cfg["aggregator"],
         radius_prior=cfg.get("radius_prior", "rungs"),
+        priors=cfg.get("priors"),
         draws=cfg["draws"],
         warmup=cfg["warmup"],
         chains=cfg["chains"],
@@ -353,7 +354,8 @@ def plasmode_recovery(
     ``covariates`` the real covariate matrix, both unchanged. ``reps`` runs per
     scenario and effect size; ``S0`` runs once, at no effect. ``pipeline_kwargs``
     overrides :data:`LIGHT_SETTINGS` and may set ``radius_kernel`` /
-    ``aggregator`` / ``radius_prior``. Returns ``{"settings", "table", "replicates"}``; the
+    ``aggregator`` / ``radius_prior`` / ``priors`` (``bi.PRIOR_KEYS``, lists
+    over ``channels``). Returns ``{"settings", "table", "replicates"}``; the
     settings record every light setting used.
     """
     X = np.ascontiguousarray(np.asarray(X, dtype=np.float64))
@@ -367,6 +369,7 @@ def plasmode_recovery(
         "radius_kernel": "lognormal",
         "aggregator": "dirichlet",
         "radius_prior": "rungs",
+        "priors": None,
         **(pipeline_kwargs or {}),
     }
     cfg.update(

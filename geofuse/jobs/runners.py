@@ -1865,6 +1865,7 @@ def run_fusion(
     fixed_iqr: dict | None = None,
     weight_column: str | None = None,
     weight_search: bool = False,
+    posterior_priors: dict | None = None,
     moderator_columns: list[str] | None = None,
     negative_controls: list[str] | None = None,
     negative_control_retune: bool = False,
@@ -2127,6 +2128,9 @@ def run_fusion(
         # the configuration that produced it; its first 8 characters name the
         # job's search caches.
         hashed = {k: v for k, v in run_config_record.items() if k not in _NOT_HASHED}
+        # Unset priors leave the hash as it was before the option existed.
+        if not hashed.get("posterior_priors"):
+            hashed.pop("posterior_priors", None)
         run_config_record["config_hash"] = hashlib.sha256(
             json.dumps(hashed, sort_keys=True, default=str).encode()
         ).hexdigest()[:16]
@@ -2337,6 +2341,7 @@ def run_fusion(
                 comparator_columns=outcome_cmps,
                 weight_column=weight_column or None,
                 weight_search=bool(weight_search),
+                posterior_priors=posterior_priors or None,
                 null_group_column=(
                     outer_null_group
                     if int(outer_splits) > 1 and int(outer_null_runs or 0) > 0

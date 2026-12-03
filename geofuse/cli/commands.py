@@ -104,6 +104,8 @@ def _add_setting_flags(
                 kw["metavar"] = "N" if s.kind == "int" else "X"
             elif s.kind == "floatmap":
                 kw["metavar"] = "'NAME=X, NAME=X'"
+            elif s.kind == "priors":
+                kw["metavar"] = "'{\"PRIOR\": X}'"
             elif s.kind == "text":
                 kw["metavar"] = "TEXT"
             group.add_argument(flag, **kw)
