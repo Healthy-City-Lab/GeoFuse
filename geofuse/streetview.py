@@ -624,6 +624,54 @@ async def find_panorama_async(
     return _parse_metadata(await _get_text(session, _metadata_url(panoid, locale)))
 
 
+def tiles_in_bounds(
+    south: float, west: float, north: float, east: float
+) -> list[tuple[int, int]]:
+    """The coverage tiles a lat / lon box touches."""
+    x0, y0 = _tile_xy(north, west)
+    x1, y1 = _tile_xy(south, east)
+    return [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+
+
+async def list_panoramas_async(
+    tiles: list[tuple[int, int]],
+    session: aiohttp.ClientSession,
+    *,
+    concurrency: int = 8,
+    retries: int = 6,
+    progress=None,
+) -> dict[str, tuple[float, float]]:
+    """``{panorama id: (lat, lon)}`` of every official panorama the coverage
+    tiles list. A throttled tile is retried with growing pauses;
+    :class:`UnexpectedAnswer` and :class:`ServiceRetired` propagate, since they
+    mean the keyless listing changed. ``progress(done, total)`` is called as
+    tiles finish."""
+    gate = asyncio.Semaphore(concurrency)
+    found: dict[str, tuple[float, float]] = {}
+    done = 0
+
+    async def one(xy):
+        nonlocal done
+        async with gate:
+            for attempt in range(retries):
+                try:
+                    panos = await _coverage_tile_async(session, xy)
+                    break
+                except RateLimitedError:
+                    if attempt == retries - 1:
+                        raise
+                    await asyncio.sleep(2.0 * (attempt + 1))
+        for kind, panoid, lat, lon in panos:
+            if kind == _OFFICIAL:
+                found.setdefault(panoid, (lat, lon))
+        done += 1
+        if progress is not None:
+            progress(done, len(tiles))
+
+    await asyncio.gather(*(one(xy) for xy in tiles))
+    return found
+
+
 async def panorama_by_id_async(
     panoid: str, session: aiohttp.ClientSession, locale: str = "en"
 ) -> StreetViewPanorama | None:

@@ -145,6 +145,88 @@ def _progress_summary(stats: dict, done: int, elapsed: float, throttled: int) ->
 
 
 
+#: Grid step an area run searches with: each sampling point sits on its
+#: panorama, so a search of half a metre finds exactly that one.
+AREA_SEARCH_STEP_M = 0.7
+
+
+def area_sampling_points(raw: gpd.GeoDataFrame, buffer_m: float = 0.0):
+    """Every official panorama inside a study area, as sampling points.
+
+    The area is the union of ``raw`` (grown by ``buffer_m`` metres); every
+    coverage tile it touches is listed (:func:`streetview.list_panoramas_async`)
+    and each panorama inside it becomes a point at its own position. Returns
+    ``(points in EPSG:4326, metadata)``: ``row`` 0, ``col`` the point's
+    number, ``cluster_id`` 0, and the planar CRS the outputs are written in.
+    Raises ``RuntimeError`` naming the fix when the keyless listing answers in
+    a form the parser does not know.
+    """
+    import shapely
+
+    from .crs_utils import select_grid_crs
+
+    raw = raw if raw.crs is not None else raw.set_crs("EPSG:4326")
+    grid_crs, distortion, name = select_grid_crs(raw.to_crs("EPSG:4326"))
+    planar = raw.to_crs(grid_crs)
+    area = planar.geometry.buffer(float(buffer_m)) if buffer_m > 0 else planar.geometry
+    area = gpd.GeoSeries([area.union_all()], crs=grid_crs).to_crs("EPSG:4326")
+    polygon = area.iloc[0]
+    if polygon.is_empty or polygon.area == 0:
+        raise ValueError(
+            "Area sampling needs an area: give polygons, or points with a buffer."
+        )
+    tiles = sorted(
+        {
+            xy
+            for part in getattr(polygon, "geoms", [polygon])
+            for xy in gsv.tiles_in_bounds(
+                part.bounds[1], part.bounds[0], part.bounds[3], part.bounds[2]
+            )
+        }
+    )
+    _log("INFO", f"Area sampling: listing {len(tiles):,} coverage tiles...")
+
+    async def listing():
+        async with aiohttp.ClientSession() as session:
+            return await gsv.list_panoramas_async(tiles, session)
+
+    try:
+        found = asyncio.run(listing())
+    except (gsv.UnexpectedAnswer, gsv.ServiceRetired) as exc:
+        raise RuntimeError(
+            "The keyless Street View coverage listing answered in a form geofuse "
+            f"does not read ({exc}); area sampling needs a fix in "
+            "geofuse.streetview before it can run."
+        ) from exc
+    ids = list(found)
+    lat = np.array([found[i][0] for i in ids])
+    lon = np.array([found[i][1] for i in ids])
+    inside = shapely.contains_xy(polygon, lon, lat) if ids else np.zeros(0, bool)
+    points = gpd.GeoDataFrame(
+        {
+            "row": 0,
+            "col": np.arange(int(inside.sum())),
+            "cluster_id": 0,
+        },
+        geometry=gpd.points_from_xy(lon[inside], lat[inside]),
+        crs="EPSG:4326",
+    )
+    _log(
+        "INFO",
+        f"Area sampling: {len(points):,} panoramas inside the area "
+        f"({len(ids):,} listed in its tiles).",
+    )
+    meta = {
+        "grid_crs_wkt": grid_crs.to_wkt(),
+        "step_m": None,
+        "anchor_x": None,
+        "anchor_y": None,
+        "distortion": distortion,
+        "choice_name": name,
+    }
+    return points, meta
+
+
 def search_radius_m(step_m: float) -> float:
     """The panorama search radius of a grid of ``step_m`` metres: the cell's
     half-diagonal, which reaches every corner of a point's own cell, while a
