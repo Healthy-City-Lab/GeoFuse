@@ -3468,6 +3468,7 @@ def run_fusion(
                     outcome_ncs
                     and negative_control_report
                     and not negative_control_report.get("skipped")
+                    and not engine.is_panel
                 ):
                     stage(skey("negative_control_retune"), RUNNING)
                     ctx.progress(
@@ -3502,8 +3503,8 @@ def run_fusion(
                         skey("negative_control_retune"),
                         SKIPPED,
                         (
-                            "Several rows per entity: negative controls are not "
-                            "scored."
+                            "Several rows per entity: re-tuning on the controls "
+                            "needs one row per entity."
                             if engine.is_panel
                             else "No negative control left for this outcome."
                         ),

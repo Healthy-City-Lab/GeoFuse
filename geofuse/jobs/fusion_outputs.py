@@ -710,6 +710,7 @@ def _write_fusion_outputs(
                         "split": split,
                         "role": role,
                         "outcome": outcome,
+                        "model": report.get("model") or "ols",
                         "beta": _f(e.get("beta")),
                         "ci_low": _f(e.get("ci_low")),
                         "ci_high": _f(e.get("ci_high")),

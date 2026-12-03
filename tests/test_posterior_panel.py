@@ -541,9 +541,15 @@ class TestNegativeControlPanel(unittest.TestCase):
         fusion_tab._render_negative_controls(None)
         self.assertEqual(self.rec.calls, [])
 
-    def test_a_panel_skip_is_explained(self):
-        fusion_tab._render_negative_controls({"skipped": "longitudinal"})
-        self.assertIn("one row per entity only", self.rec.text())
+    def test_a_binary_panel_skip_is_explained(self):
+        fusion_tab._render_negative_controls({"skipped": "binary panel"})
+        self.assertIn("binary panel target", self.rec.text())
+
+    def test_a_panel_report_names_its_mixed_effects_slope(self):
+        report = self._report(False)
+        report["model"] = "mixedlm:level"
+        fusion_tab._render_negative_controls(report)
+        self.assertIn("clustered on entities", self.rec.text())
 
 
 class _MetricRecorder(_Recorder):

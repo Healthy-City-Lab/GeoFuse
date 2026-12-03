@@ -5693,10 +5693,10 @@ def _render_negative_controls(report: dict | None) -> None:
     if not report:
         return
     st.markdown("**Negative controls**")
-    if report.get("skipped") == "longitudinal":
+    if report.get("skipped") == "binary panel":
         st.info(
-            "Negative controls are reported for one row per entity only; this "
-            "panel (several rows per entity) did not score them."
+            "Negative controls are not scored for a binary panel target: its "
+            "log-odds slope does not share a scale with a control's."
         )
         return
     splits = report.get("splits") or {}
@@ -5775,12 +5775,24 @@ def _render_negative_controls(report: dict | None) -> None:
         for res in splits.values()
         if res
     )
+    if report.get("model"):
+        slope_text = (
+            "β is the mixed-effects term the job scores (level or greenery × "
+            "time), with the composite and each outcome in SD units, the job's "
+            "covariates and random effects, and its Wald interval. The "
+            "difference column's interval is clustered on entities (or areas), "
+            "from the two fits on the rows that have both outcomes."
+        )
+    else:
+        slope_text = (
+            "β is the covariate-adjusted slope with both sides in residual SD "
+            "units, with its exact OLS interval. The difference column is a "
+            f"paired bootstrap ({report.get('n_boot')} resamples) on the "
+            "entities that have both outcomes."
+        )
     st.caption(
         "Each control is scored with the composite frozen as tuned; it never "
-        "entered the search. β is the covariate-adjusted slope with both sides "
-        "in residual SD units, with its exact OLS interval. The difference "
-        f"column is a paired bootstrap ({report.get('n_boot')} resamples) on the "
-        "entities that have both outcomes. **Non-specific** means the control's "
+        "entered the search. " + slope_text + " **Non-specific** means the control's "
         "interval excludes zero while the difference's interval includes it. "
         "Compare against a standalone study's table to see whether the "
         "composite is more or less specific than a single channel."
