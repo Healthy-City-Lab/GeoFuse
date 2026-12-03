@@ -278,6 +278,9 @@ def _capture_args(p: dict) -> dict:
         args[key] = int(_GVI_DEFAULTS[key] if value is None else value)
     args["precision"] = str(p.get("precision") or _GVI_DEFAULTS["precision"])
     args["log_points"] = bool(p.get("log_points", _GVI_DEFAULTS["log_points"]))
+    args["sample_at_panorama"] = bool(
+        p.get("sample_at_panorama", _GVI_DEFAULTS["sample_at_panorama"])
+    )
     if p.get("preset"):
         args["preset"] = p["preset"]
     return args
@@ -1028,6 +1031,16 @@ def _render_gvi_settings_map() -> None:
                 help=(
                     "Expand the study area outward by this distance (metres) before "
                     "building the sampling grid."
+                ),
+            )
+            st.checkbox(
+                "Save at Panorama Positions",
+                key="gvi_sample_at_panorama",
+                help=(
+                    "Write each sample where its panorama was taken, one row per "
+                    "panorama, instead of at the grid point that found it. "
+                    "Historical captures cost one more request each for their "
+                    "position. GeoTIFF tiles are not written."
                 ),
             )
             st.checkbox(
