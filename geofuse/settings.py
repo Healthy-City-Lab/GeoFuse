@@ -425,6 +425,12 @@ GVI: dict[str, Setting] = {
         "fp16", ("fp16", "fp32"), "GPU arithmetic; fp32 repeats earlier runs' masks."
     ),
     "log_points": _bool(False, "Log a line for every point and panorama (debugging)."),
+    "sampling": _choice(
+        "grid",
+        ("grid", "area"),
+        "grid: points on a grid each take the nearest panorama; area: every "
+        "panorama inside the study area (keyless download only).",
+    ),
     "sample_at_panorama": _bool(
         False,
         "Write each GVI sample where its panorama was taken (one row per "
@@ -436,7 +442,13 @@ GVI: dict[str, Setting] = {
 GVI_THROUGHPUT = ("download_concurrency", "batch_size", "batch_wait_ms")
 #: GVI settings a job records and presets leave out: how a run computes, what
 #: it logs and where it places its samples.
-GVI_RUN_OPTIONS = (*GVI_THROUGHPUT, "precision", "log_points", "sample_at_panorama")
+GVI_RUN_OPTIONS = (
+    *GVI_THROUGHPUT,
+    "precision",
+    "log_points",
+    "sample_at_panorama",
+    "sampling",
+)
 
 # ────────────────────────────────────────────────────────────────────
 # Fusion

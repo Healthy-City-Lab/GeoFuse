@@ -420,6 +420,14 @@ class BuildTests(_Case):
                 """
             )
 
+    def test_area_sampling_reaches_the_run_and_refuses_what_it_cannot_do(self):
+        step = '[[gvi]]\nstudy_area = "city.gpkg"\nsampling = "area"\n'
+        (spec,) = self.expand(step)
+        self.assertEqual(plans.build(spec).kwargs["run_args"]["sampling"], "area")
+        for extra in ('download_mode = "api"\n', "shards = 2\n"):
+            with self.assertRaises(plans.PlanError):
+                self.expand(step + extra)
+
     def test_gvi_log_points_reaches_the_run(self):
         step = '[[gvi]]\nstudy_area = "city.gpkg"\n'
         (quiet,) = self.expand(step)

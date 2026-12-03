@@ -306,6 +306,21 @@ def _shard(specs: list[JobSpec], step: _rf.Step) -> list[JobSpec]:
 def _expand_gvi(step: _rf.Step, today: date) -> list[JobSpec]:
     s, out = step.settings, step.output_dir
     mode = s["capture_mode"]
+    if s["sampling"] == "area":
+        refused = [
+            why
+            for why, bad in (
+                ("capture_mode 'column'", mode == "column"),
+                ("shards", int(step.inputs.get("shards") or 1) > 1),
+                ("download_mode 'api'", s["download_mode"] == "api"),
+            )
+            if bad
+        ]
+        if refused:
+            raise PlanError(
+                f"[[gvi]] {step.name}: sampling 'area' does not take "
+                f"{', '.join(refused)}."
+            )
     specs = []
     for unit in _units(step):
         base = _base(unit)

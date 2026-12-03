@@ -41,7 +41,12 @@ from geofuse.crs_utils import (
     raster_geographic_bounds,
     reproject_geodataframe_to_wgs84,
 )
-from geofuse.gvi import CAPTURE_STATUS_KEY, WINDOW_MISS_KEY, GVIEngine
+from geofuse.gvi import (
+    AREA_SEARCH_STEP_M,
+    CAPTURE_STATUS_KEY,
+    WINDOW_MISS_KEY,
+    GVIEngine,
+)
 from geofuse.jobs import (
     GVI_PROGRESS_MIN_ITEMS,
     GVI_PROGRESS_MIN_SECONDS,
@@ -146,7 +151,24 @@ def run_gvi(
     built here from ``raw``, ``run_args["step"]`` and ``run_args["buffer"]``,
     so the submitting process never holds them.
     """
-    if dataset_data.get("processed") is None:
+    area = run_args.get("sampling") == "area"
+    if area and (init_args.get("api_key") or run_args.get("shard")):
+        raise ValueError(
+            "Area sampling lists panoramas through the keyless coverage tiles: "
+            "it takes the package download and no shards."
+        )
+    if area:
+        # Every point sits on its panorama and is written there.
+        run_args = {**run_args, "sample_at_panorama": True}
+    if dataset_data.get("processed") is None and area:
+        from geofuse.gvi import area_sampling_points
+
+        ctx.progress(status_text="Listing the panoramas in the area...")
+        dataset_data["processed"], dataset_data["meta"] = area_sampling_points(
+            dataset_data["raw"], float(run_args.get("buffer") or 0)
+        )
+        ctx.heartbeat()
+    elif dataset_data.get("processed") is None:
         from geofuse.core import gvi_sampling_points
 
         ctx.progress(status_text="Generating sampling grid...")
@@ -210,7 +232,7 @@ def run_gvi(
 
     engine.run_analysis(
         dataset_data["processed"],
-        step=run_args["step"],
+        step=AREA_SEARCH_STEP_M if area else run_args["step"],
         folder=output_dir,
         save_panos=run_args["save_panos"],
         save_masks=run_args["save_masks"],
@@ -503,6 +525,7 @@ def _capture_settings(mode: str, target_year, run_args: Mapping) -> dict:
         "sample_positions": (
             "panorama" if run_args.get("sample_at_panorama") else "grid"
         ),
+        "sampling": run_args.get("sampling") or "grid",
     }
     if run_args.get("preset"):
         settings["preset"] = str(run_args["preset"])
@@ -621,6 +644,11 @@ def run_gvi_column(
     grids share one planar CRS and align. Results land in a
     ``{name}_temporal_gvi/`` folder, one set of files per year.
     """
+    if run_args.get("sampling") == "area":
+        raise ValueError(
+            "Area sampling takes the recent and specific-year capture modes, not "
+            "a year column."
+        )
     gdf_4326, unique_years, grid_crs = column_years(dataset_data["raw"], date_column)
     n_years = len(unique_years)
     shard = run_args.get("shard")
