@@ -498,8 +498,11 @@ Nothing below is pre-specified.
   the search, and standalone studies get the same check for comparison. An
   optional re-tune runs the whole discovery with each control as the target
   and reports how closely its radius, aggregator and weights match the
-  target's. Controls are scored for cross-sectional and year-aware runs; a
-  panel skips them.
+  target's. In a panel (several rows per entity) each outcome gets the job's
+  mixed-effects model of the scored term (level or greenery × time) on the
+  frozen composite, and the paired difference takes an interval clustered on
+  entities, or on areas, from the two fits; no model is refitted. The re-tune
+  needs one row per entity, and a binary panel target is not scored.
 - **Specificity contrast.** An optional, paired test of whether the composite
   is less non-specific than another exposure. For each exposure, D = |β target|
   − |β control|, and the contrast is D(composite) − D(exposure), positive when

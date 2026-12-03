@@ -485,7 +485,12 @@ excludes zero while the difference's includes it: part of the tuned association
 is then shared with an outcome greenery should not cause. Standalone studies get
 the same rows, so the composite's specificity can be read against a single
 channel's, and so do comparator exposures; `exposure` says which kind each
-`study` is (`cgi`, `standalone` or `comparator`).
+`study` is (`cgi`, `standalone` or `comparator`). `model` is `ols` for those
+slopes; a panel's rows read `mixedlm:<term>` (`level` or a `decline_*` term):
+`beta` is then the job's mixed-effects coefficient with the composite and the
+outcome in SD units of the rows the fit used, its interval Wald's, and
+`delta_vs_target`'s interval is clustered on entities (or on the areas of
+`cluster_column`) from the two fits rather than bootstrapped.
 
 **`specificity_contrast.csv`** appears when the job setting
 `specificity_contrast` is on. It answers whether the composite is less
