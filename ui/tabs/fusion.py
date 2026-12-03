@@ -4505,7 +4505,8 @@ def _render_fitted_grid(summary: dict, _pd, _label) -> None:
 
     peak = summary.get("peak_radius_mean")
     if peak:
-        prior = summary.get("peak_radius_prior_ci") or [None, None]
+        shared = summary.get("peak_radius_prior_ci") or [None, None]
+        priors = summary.get("peak_radius_prior_cis") or [shared] * len(peak)
         lo = summary.get("peak_radius_ci_low") or [None] * len(peak)
         hi = summary.get("peak_radius_ci_high") or [None] * len(peak)
         ratios = summary.get("peak_radius_width_ratio") or []
@@ -4516,7 +4517,9 @@ def _render_fitted_grid(summary: dict, _pd, _label) -> None:
                         "Channel": _label(i),
                         "Kernel peak, buffer space (m)": _fmt(v, 0),
                         "95% CrI": f"[{_fmt(lo[i], 0)}, {_fmt(hi[i], 0)}]",
-                        "Prior CrI": f"[{_fmt(prior[0], 0)}, {_fmt(prior[1], 0)}]",
+                        "Prior CrI": (
+                            f"[{_fmt(priors[i][0], 0)}, {_fmt(priors[i][1], 0)}]"
+                        ),
                         "vs prior": _fmt(ratios[i], 2) if i < len(ratios) else "-",
                     }
                     for i, v in enumerate(peak)
@@ -4843,6 +4846,8 @@ def _render_posterior_diagnostics(summary: dict, metric_name: str) -> None:
         hi = summary.get("weight_ci_high") or [None] * len(weights)
         powers = summary.get("powers")
         ratios = summary.get("weight_width_ratio") or []
+        prior_ci = summary.get("weight_prior_ci")
+        prior_cis = summary.get("weight_prior_cis") or []
         wrows = []
         for i, w in enumerate(weights):
             row = {
@@ -4850,13 +4855,15 @@ def _render_posterior_diagnostics(summary: dict, metric_name: str) -> None:
                 "Share": round(float(w), 3),
                 "95% CrI": f"[{_fmt(lo[i], 3)}, {_fmt(hi[i], 3)}]",
             }
+            if not prior_ci and i < len(prior_cis):
+                p = prior_cis[i]
+                row["Prior CrI"] = f"[{_fmt(p[0], 3)}, {_fmt(p[1], 3)}]"
             if i < len(ratios):
                 row["vs prior"] = _fmt(ratios[i], 2)
             if powers and i < len(powers):
                 row["Power"] = round(float(powers[i]), 3)
             wrows.append(row)
         st.dataframe(_pd.DataFrame(wrows), width="stretch", hide_index=True)
-        prior_ci = summary.get("weight_prior_ci")
         st.caption(
             "Weights on the standardised terms, constrained to the simplex "
             "(non-negative, summing to 1), so each one reads as that term's "
