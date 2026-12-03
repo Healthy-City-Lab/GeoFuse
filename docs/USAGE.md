@@ -573,6 +573,12 @@ events. Warnings and errors appear as they happen. `log_points`
 point and panorama, for debugging; the log then grows with the number of
 points.
 
+`sampling = "area"` (**Sampling**: **Every panorama in the area**, `--sampling
+area`) lists every panorama inside the study area (polygons, or points with a
+buffer) and samples each one where it was taken; the grid resolution is then
+unused and the samples always sit at panorama positions. It takes the recent
+and specific-year capture modes, the package download and no shards.
+
 `sample_at_panorama` (**Save at Panorama Positions**, `--sample-at-panorama`)
 writes each sample where its panorama was taken instead of at the grid point
 that found it, one row per panorama. A historical capture's position costs one
