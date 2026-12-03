@@ -680,6 +680,45 @@ geofuse submit run.toml --only gvi.city     # one step; the steps it needs are t
 A step starts when the steps it references finish; independent steps run side
 by side within the limits below.
 
+### Exposure through several locations
+
+A person's exposure can come from several places, each weighted by the time
+spent there: a GPS trace, a list of stops, home and work. Each location reads
+the statistics of its own CGI cell's discs, exactly as a single location does,
+and the person's value is the time-weighted mean over the locations, per wave.
+
+```toml
+[[fusion]]
+name = "cesd_mobility"
+target = "data/cohort.gpkg"           # one outcome row per person
+outcomes = ["cesd"]
+mode = "year-aware"
+date_column = "interview_date"
+ndvi = {2015 = "ndvi_2015.tif", "2015-07" = "ndvi_2015_07.tif"}
+gvi = {2015 = "gvi_2015.gpkg", "2015-07" = "gvi_2015_07.gpkg"}
+locations = "data/gps_stops.gpkg"     # one row per location
+location_id_column = "pid"            # joins a location to its person
+location_weight_column = "minutes"    # time spent there (1 each when unset)
+location_period_column = "period"     # optional: the greenery a location reads
+location_category_column = "mode"     # optional, with:
+location_categories = ["stationary", "walking"]
+```
+
+- Without `locations`, the target itself holds the locations: several rows per
+  `location_id_column`, the first row giving the person's outcome and
+  covariates. This works for cross-sectional and year-aware runs; a panel takes
+  its locations as a separate file.
+- `location_period_column` lets one person sample several seasons or years. A
+  location reads the greenery labelled with its period (`2015`, `2015-07`), so
+  each period needs its NDVI and GVI files under that label; locations without
+  a period read their wave's files. Periods need a year-aware or longitudinal
+  run.
+- `location_wave_column` ties each location of a panel to one wave; without it
+  every wave of a person uses all of their locations.
+- Each location's cells are scaled to its time weight, so a location's share is
+  its share of the time whatever its shape (a point on a cell edge, a line, a
+  polygon). Locations are read at the CGI grid (10 m by default).
+
 ### NDVI aggregation chains
 
 By default each date mode writes one composite per temporal statistic. A

@@ -195,6 +195,12 @@ manifest. See [OUTPUTS.md](OUTPUTS.md).
   uniformly, falling linearly to 0 after a full-weight distance, or as a
   Gaussian with a chosen SD (35 m by default) cut at the radius. The default is
   no buffer, the touched cells alone.
+- **Exposure through several locations.** A person's exposure can be the
+  time-weighted mean over several locations (a GPS trace, stops, home and
+  work), from a locations file or from several rows per person in the target.
+  Each location reads its own cell's statistics; locations can read the
+  greenery of their own period (a season or a year), and a category column can
+  keep only some kinds of location.
 - **Minimum GVI coverage.** Street-view points are sparse, so small GVI radii
   leave many cells without data. The searched GVI ladder starts at the first
   radius at which this share of entities (95 % by default) keeps a cell with
