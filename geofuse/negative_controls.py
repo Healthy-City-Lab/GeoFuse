@@ -20,7 +20,10 @@ against each control:
   flag: the control's interval excludes zero and Δ's interval includes it;
 - :func:`specificity_contrast` — whether one exposure is more specific than
   another on the same rows: ``ΔD = D_a − D_b`` with ``D = |β_target| −
-  |β_control|``, all four slopes re-estimated on every resample.
+  |β_control|``, all four slopes re-estimated on every resample;
+- :func:`panel_transfer_test` — :func:`transfer_test` for a panel: each slope
+  is a mixed-effects term from a caller-supplied fitter, and the paired
+  contrast's interval is entity-clustered (:func:`panel_paired_contrast`).
 
 The paired statistics take ``extra``: control columns that belong to one
 variable and join the covariates of every slope involving it, such as a
@@ -815,6 +818,196 @@ def transfer_test(
             "ratio_ci_low": contrast["ratio_ci_low"],
             "ratio_ci_high": contrast["ratio_ci_high"],
             "n_paired": contrast["n"],
+            "nonspecific": bool(excludes_zero and delta_has_zero),
+        }
+    return out
+
+
+# ────────────────────────────────────────────────────────────────────
+# Panels: a mixed-effects fit per outcome, entity-clustered inference
+# ────────────────────────────────────────────────────────────────────
+
+
+def _crit(level: float) -> float:
+    from scipy.stats import norm
+
+    return float(norm.ppf(0.5 + level / 2.0))
+
+
+def _panel_slope(r: dict, level: float) -> dict:
+    """A fitted term ``{"coef", "se", "p", "n"}`` as a :func:`partial_slope`
+    entry, with Wald's interval at the normal critical value."""
+    beta, se = float(r["coef"]), float(r["se"])
+    ok = math.isfinite(beta) and math.isfinite(se) and se > 0
+    nan = float("nan")
+    crit = _crit(level)
+    return {
+        "beta": beta if ok else nan,
+        "se": se if ok else nan,
+        "ci_low": beta - crit * se if ok else nan,
+        "ci_high": beta + crit * se if ok else nan,
+        "t": beta / se if ok else nan,
+        "p": float(r.get("p", nan)) if ok else nan,
+        "n": int(r.get("n", 0)),
+    }
+
+
+def _standardised(values: np.ndarray, rows: np.ndarray) -> np.ndarray | None:
+    """``values`` divided by their SD over ``rows``; ``None`` when constant."""
+    sd = float(np.std(values[rows]))
+    return values / sd if sd > 1e-12 else None
+
+
+def _influence(r: dict, n_ent: int) -> np.ndarray | None:
+    """A fit's per-entity influence on its term over entity codes
+    ``0..n_ent-1`` (zero for an entity the fit dropped); ``None`` without."""
+    psi = r.get("influence")
+    if psi is None:
+        return None
+    out = np.zeros(n_ent)
+    out[np.asarray(r["groups"], dtype=np.int64)] = psi
+    return out
+
+
+def panel_paired_contrast(
+    exposure,
+    target,
+    control,
+    fit,
+    entity,
+    *,
+    clusters=None,
+    level: float = 0.95,
+) -> dict:
+    """:func:`paired_contrast` for a panel: ``Δ = |β_target| − |β_control|``.
+
+    Both slopes come from ``fit(y, x, rows, entity)``, one mixed-effects model
+    per outcome on the rows where exposure, target and control are all finite,
+    with the exposure and each outcome in SD units of those rows; ``entity``
+    passed to ``fit`` holds codes ``0..G-1``. ``fit`` returns the term
+    ``{"coef", "se", "p", "n", "influence", "groups"}``, where
+    ``influence[i]`` is entity ``groups[i]``'s contribution to the estimate
+    (they sum to zero). Δ's interval is Wald's with the cluster-robust
+    variance of the two stacked estimating equations, ``G/(G−1) Σ_g (s_a ψ_ag
+    − s_b ψ_bg)²`` with ``s`` the slopes' signs, summed within ``clusters``
+    (areas holding whole entities) when given; the ratio ``β_control /
+    β_target`` by the delta method. One fit per outcome, no refits.
+    """
+    x = np.asarray(exposure, dtype=np.float64)
+    ya = np.asarray(target, dtype=np.float64)
+    yb = np.asarray(control, dtype=np.float64)
+    keep = np.flatnonzero(np.isfinite(x) & np.isfinite(ya) & np.isfinite(yb))
+    nan = float("nan")
+    out = {
+        "delta": nan,
+        "ci_low": nan,
+        "ci_high": nan,
+        "ratio": nan,
+        "ratio_ci_low": nan,
+        "ratio_ci_high": nan,
+        "n": int(len(keep)),
+        "clusters": None,
+    }
+    if len(keep) < 10:
+        return out
+    xs, yas, ybs = (_standardised(v, keep) for v in (x, ya, yb))
+    if xs is None or yas is None or ybs is None:
+        return out
+    _, ent = np.unique(np.asarray(entity)[keep], return_inverse=True)
+    n_ent = int(ent.max()) + 1
+    ra = fit(yas[keep], xs[keep], keep, ent)
+    rb = fit(ybs[keep], xs[keep], keep, ent)
+    ba, bb = float(ra["coef"]), float(rb["coef"])
+    if not (math.isfinite(ba) and math.isfinite(bb)):
+        return out
+    out["delta"] = abs(ba) - abs(bb)
+    out["ratio"] = bb / ba if abs(ba) > 1e-12 else nan
+    pa, pb = _influence(ra, n_ent), _influence(rb, n_ent)
+    if pa is None or pb is None:
+        return out
+
+    unit = np.arange(n_ent)
+    if clusters is not None:
+        first = np.zeros(n_ent, dtype=np.int64)
+        first[ent[::-1]] = np.arange(len(ent))[::-1]
+        _, unit = np.unique(np.asarray(clusters)[keep][first], return_inverse=True)
+        out["clusters"] = int(unit.max()) + 1
+    n_units = int(unit.max()) + 1
+    if n_units < 2:
+        return out
+    small = n_units / (n_units - 1)
+    crit = _crit(level)
+
+    def interval(est, psi):
+        se = math.sqrt(small * float(np.sum(np.bincount(unit, psi, n_units) ** 2)))
+        return est - crit * se, est + crit * se
+
+    out["ci_low"], out["ci_high"] = interval(
+        out["delta"], np.sign(ba) * pa - np.sign(bb) * pb
+    )
+    if math.isfinite(out["ratio"]):
+        out["ratio_ci_low"], out["ratio_ci_high"] = interval(
+            out["ratio"], pb / ba - bb * pa / ba**2
+        )
+    return out
+
+
+def panel_transfer_test(
+    exposure,
+    target,
+    controls: dict,
+    fit,
+    entity,
+    *,
+    clusters=None,
+    level: float = 0.95,
+) -> dict:
+    """:func:`transfer_test` for a panel, with the same output keys.
+
+    Every slope is the scored term of ``fit`` (a mixed-effects model of the
+    outcome; see :func:`panel_paired_contrast` for its signature), with the
+    exposure and the outcome in SD units of the rows it uses, so ``beta``
+    reads as outcome SDs per exposure SD (per year for a greenery × time
+    term) with the model's Wald interval. The paired contrast's interval is
+    entity-clustered, or clustered on ``clusters``.
+    """
+    x = np.asarray(exposure, dtype=np.float64)
+    entity = np.asarray(entity)
+
+    def slope(values):
+        y = np.asarray(values, dtype=np.float64)
+        rows = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+        xs = _standardised(x, rows) if len(rows) >= 10 else None
+        ys = _standardised(y, rows) if xs is not None else None
+        if ys is None:
+            nan = float("nan")
+            return _panel_slope({"coef": nan, "se": nan, "n": len(rows)}, level)
+        _, ent = np.unique(entity[rows], return_inverse=True)
+        return _panel_slope(fit(ys[rows], xs[rows], rows, ent), level)
+
+    out = {"target": slope(target), "controls": {}}
+    for name, values in controls.items():
+        own = slope(values)
+        contrast = panel_paired_contrast(
+            x, target, values, fit, entity, clusters=clusters, level=level
+        )
+        excludes_zero = np.isfinite(own["ci_low"]) and (
+            own["ci_low"] > 0 or own["ci_high"] < 0
+        )
+        delta_has_zero = (
+            np.isfinite(contrast["ci_low"])
+            and contrast["ci_low"] <= 0 <= contrast["ci_high"]
+        )
+        out["controls"][name] = {
+            **{k: own[k] for k in ("beta", "se", "ci_low", "ci_high", "t", "n")},
+            "delta": contrast["delta"],
+            "delta_ci_low": contrast["ci_low"],
+            "delta_ci_high": contrast["ci_high"],
+            "ratio": contrast["ratio"],
+            "ratio_ci_low": contrast["ratio_ci_low"],
+            "ratio_ci_high": contrast["ratio_ci_high"],
+            "n_paired": contrast["n"],
+            "clusters": contrast["clusters"],
             "nonspecific": bool(excludes_zero and delta_has_zero),
         }
     return out

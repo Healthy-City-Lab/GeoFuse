@@ -253,11 +253,6 @@ class TestEngineTransfer(unittest.TestCase):
     def test_no_controls_returns_nothing(self):
         self.assertIsNone(_engine_stub(controls=()).compute_negative_controls({}))
 
-    def test_a_panel_is_skipped_and_says_so(self):
-        eng = _engine_stub()
-        eng.is_panel = True
-        out = eng.compute_negative_controls({})
-        self.assertEqual(out["skipped"], "longitudinal")
 
     def test_carrying_a_control_never_adds_a_nan_gate(self):
         import pandas as pd
@@ -347,6 +342,228 @@ class TestRetuneLedgerStage(unittest.TestCase):
         self.assertEqual(keys[-1], "negative_control_retune")
         keys = [s.key for s in _build_fusion_ledger(["Y"], multi=False).stages]
         self.assertNotIn("negative_control_retune", keys)
+
+
+# ────────────────────────────────────────────────────────────────────
+# Panels (mixed-effects targets)
+# ────────────────────────────────────────────────────────────────────
+
+
+def _panel(n_ent=240, waves=3, effect=0.3, seed=0):
+    """Entities over ``waves`` waves; U rides on the exposure's level and
+    drives the level of both outcomes, the target also responds to the
+    exposure when ``effect`` is non-zero. Each outcome has its own entity
+    intercept."""
+    rng = np.random.default_rng(seed)
+    eid = np.repeat(np.arange(n_ent), waves)
+    t = np.tile(np.arange(waves, dtype=float) * 3.0, n_ent)
+    u = rng.normal(size=n_ent)[eid]
+    x = 0.7 * u + 0.7 * rng.normal(size=n_ent)[eid] + 0.3 * rng.normal(size=len(eid))
+    target = (
+        0.3 * u
+        + effect * x
+        + 0.5 * rng.normal(size=n_ent)[eid]
+        + rng.normal(size=len(eid))
+    )
+    control = 0.3 * u + 0.5 * rng.normal(size=n_ent)[eid] + rng.normal(size=len(eid))
+    return x, target, control, eid, t
+
+
+def _level_fitter(t):
+    from geofuse.mixed_effects_scoring import score_mixedlm
+
+    def fit(y, x, rows, entity):
+        return score_mixedlm(
+            "mixedlm_coef",
+            y,
+            x,
+            entity_id=entity,
+            years_since_baseline=t[rows],
+            return_term=True,
+        )
+
+    return fit
+
+
+class TestTermInfluence(unittest.TestCase):
+    def test_the_term_is_the_scored_coefficient_with_its_influence(self):
+        from geofuse.mixed_effects_scoring import score_mixedlm
+
+        x, y, _, eid, t = _panel(n_ent=150, seed=1)
+        kw = dict(entity_id=eid, years_since_baseline=t)
+        term = score_mixedlm("mixedlm_coef", y, x, return_term=True, **kw)
+        coef, p = score_mixedlm("mixedlm_coef", y, x, return_pvalue=True, **kw)
+        tstat = score_mixedlm("mixedlm_tstat", y, x, **kw)
+        self.assertAlmostEqual(term["coef"], coef, places=12)
+        self.assertAlmostEqual(abs(term["t"]), tstat, places=10)
+        self.assertAlmostEqual(term["p"], p, places=12)
+        self.assertEqual(term["n"], len(y))
+        psi = term["influence"]
+        np.testing.assert_array_equal(term["groups"], np.arange(150))
+        # The contributions sum to zero, and on a correctly specified model
+        # their sandwich variance is close to the model's own.
+        self.assertLess(abs(psi.sum()), 1e-10)
+        robust = np.sqrt(150 / 149 * np.sum(psi**2))
+        self.assertLess(abs(robust / term["se"] - 1.0), 0.15)
+
+    def test_the_influence_is_exact_for_known_variances(self):
+        from types import SimpleNamespace
+
+        from geofuse.mixed_effects_scoring import term_influence
+
+        rng = np.random.default_rng(4)
+        groups = np.repeat(np.arange(30), rng.integers(1, 5, size=30))
+        n = len(groups)
+        X = np.column_stack([np.ones(n), rng.normal(size=n)])
+        Z = np.ones((n, 1))
+        y = X @ [0.5, 0.2] + rng.normal(size=30)[groups] + rng.normal(size=n)
+        D, s2 = np.array([[0.7]]), 1.3
+        V = s2 * np.eye(n) + (Z @ D @ Z.T) * (groups[:, None] == groups[None, :])
+        Vi = np.linalg.inv(V)
+        beta = np.linalg.solve(X.T @ Vi @ X, X.T @ Vi @ y)
+        fit = SimpleNamespace(fe_params=beta, cov_re=D, scale=s2)
+        _, psi = term_influence(fit, y, X, groups, Z, 1)
+        A = np.linalg.inv(X.T @ Vi @ X) @ X.T @ Vi
+        r = y - X @ beta
+        expected = np.bincount(groups, A[1] * r)
+        np.testing.assert_allclose(psi, expected, atol=1e-12)
+
+
+class TestPanelTransfer(unittest.TestCase):
+    """G8: the G1 scenarios on a panel, each outcome a mixed-effects fit."""
+
+    def test_a_real_effect_beats_the_shared_confounding(self):
+        x, y, c, eid, t = _panel(effect=0.3)
+        out = nc.panel_transfer_test(x, y, {"grip": c}, _level_fitter(t), eid)
+        grip = out["controls"]["grip"]
+        self.assertGreater(grip["delta_ci_low"], 0.0)
+        self.assertFalse(grip["nonspecific"])
+        self.assertGreater(grip["beta"], 0.0)
+        self.assertLess(grip["beta"], out["target"]["beta"])
+        self.assertLess(grip["delta_ci_low"], grip["delta"])
+
+    def test_no_true_effect_is_flagged_nonspecific(self):
+        x, y, c, eid, t = _panel(effect=0.0, seed=2)
+        out = nc.panel_transfer_test(x, y, {"grip": c}, _level_fitter(t), eid)
+        self.assertTrue(out["controls"]["grip"]["nonspecific"])
+
+    def test_the_interval_is_the_stacked_sandwich(self):
+        x, y, c, eid, t = _panel(n_ent=60)
+        rng = np.random.default_rng(5)
+        psi_a, psi_b = rng.normal(size=60), rng.normal(size=60)
+
+        fits = []
+
+        def fit(yy, xx, rows, entity):
+            k = len(fits)
+            fits.append(k)
+            return {
+                "coef": (0.4, -0.1)[k],
+                "se": 0.1,
+                "n": len(rows),
+                "groups": np.arange(60),
+                "influence": (psi_a, psi_b)[k],
+            }
+
+        out = nc.panel_paired_contrast(x, y, c, fit, eid)
+        half = 1.959963984540054 * np.sqrt(60 / 59 * np.sum((psi_a + psi_b) ** 2))
+        self.assertAlmostEqual(out["delta"], 0.3, places=12)
+        self.assertAlmostEqual(out["ci_high"] - out["delta"], half, places=10)
+
+    def test_areas_sum_the_influence_of_their_entities(self):
+        x, y, c, eid, t = _panel(n_ent=80)
+        out = nc.panel_paired_contrast(
+            x, y, c, _level_fitter(t), eid, clusters=eid // 8
+        )
+        self.assertEqual(out["clusters"], 10)
+        self.assertTrue(np.isfinite(out["ci_low"]))
+
+    def test_no_controls_means_no_entries(self):
+        x, y, _, eid, t = _panel(n_ent=40)
+        out = nc.panel_transfer_test(x, y, {}, _level_fitter(t), eid)
+        self.assertEqual(out["controls"], {})
+
+
+def _panel_engine_stub(n_ent=200, n_test=60, seed=3, metric="mixedlm_tstat"):
+    """A panel engine over an applied frame that carries its own keys."""
+    import types
+
+    import pandas as pd
+
+    from geofuse.fusion import MetricFusionEngine as E
+
+    x, y, c, eid, t = _panel(n_ent=n_ent, seed=seed)
+    c[:9] = np.nan
+    rows = np.arange(len(eid))
+    applied = pd.DataFrame(
+        {
+            "polygon_id": rows,
+            "target": y,
+            "composite": x,
+            "entity_id": eid,
+            "years_since_baseline": t,
+        }
+    )
+    full = applied.assign(grip=c, fsa=(eid // 10).astype(str))
+    spec = types.SimpleNamespace(
+        scoring_metric=metric,
+        association_target="level",
+        random_slope_time=True,
+        include_time_fixed_effect=True,
+    )
+    eng = types.SimpleNamespace(
+        negative_control_columns=["grip"],
+        is_panel=True,
+        is_longitudinal=True,
+        longitudinal_spec=spec,
+        covariate_columns=[],
+        _covariate_dummy_map={},
+        _wave_control_columns=[],
+        _time_fixed_effect_dropped=False,
+        _basis="none",
+        test_data=full[eid < n_test],
+    )
+    eng.apply_fusion = lambda weights=None: applied
+    eng._full_data_frame = lambda: full
+    for name in (
+        "_reporting_covariate_matrix",
+        "_reporting_raw_column",
+        "_reporting_clusters",
+        "_test_entity_mask",
+        "_whole_data_longitudinal_keys",
+        "_wave_labels_for_scoring",
+        "_whole_data_wave_labels",
+        "_effective_time_fixed",
+        "_panel_negative_controls",
+        "compute_negative_controls",
+    ):
+        setattr(eng, name, types.MethodType(getattr(E, name), eng))
+    eng._finite_rows = E._finite_rows
+    return eng
+
+
+class TestPanelEngine(unittest.TestCase):
+    def test_both_splits_are_scored_on_the_panel_rows(self):
+        out = _panel_engine_stub().compute_negative_controls(
+            {}, metric="mixedlm_tstat", cluster_column="fsa"
+        )
+        self.assertEqual(out["model"], "mixedlm:level")
+        self.assertEqual(out["cluster_column"], "fsa")
+        test = out["splits"]["test"]
+        self.assertEqual(test["target"]["n"], 180)
+        self.assertEqual(test["controls"]["grip"]["n"], 171)
+        self.assertEqual(test["controls"]["grip"]["clusters"], 6)
+        self.assertEqual(out["splits"]["train_val"]["target"]["n"], 420)
+        self.assertGreater(test["target"]["objective"], 0.0)
+        train = out["splits"]["train_val"]["controls"]["grip"]
+        self.assertTrue(np.isfinite(train["delta_ci_low"]))
+        self.assertIn("nonspecific", out)
+
+    def test_a_binary_panel_is_skipped_and_says_so(self):
+        out = _panel_engine_stub(metric="gee_logit_tstat").compute_negative_controls(
+            {}
+        )
+        self.assertEqual(out["skipped"], "binary panel")
 
 
 if __name__ == "__main__":

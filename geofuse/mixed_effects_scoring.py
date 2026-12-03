@@ -397,6 +397,39 @@ def _as_array(x) -> np.ndarray:
     return x.to_numpy() if hasattr(x, "to_numpy") else np.asarray(x)
 
 
+def term_influence(result, y, X, groups, exog_re, col: int):
+    """Each group's contribution to fixed effect ``col`` of a MixedLM fit.
+
+    With the fitted marginal covariance ``V_g = Z_g D Z_gᵀ + σ² I`` and
+    ``B = Σ_g X_gᵀ V_g⁻¹ X_g``, the estimate is ``B⁻¹ Σ_g X_gᵀ V_g⁻¹ y_g``, so
+    ``ψ_g = (B⁻¹ X_gᵀ V_g⁻¹ r_g)[col]`` with ``r = y − X β̂`` is group g's
+    share of the estimate's deviation; the ψ sum to zero, ``Σ_g ψ_g²`` is the
+    cluster-robust (sandwich) variance, and the ψ of two fits on the same
+    groups give their covariance. Returns ``(labels, psi)``, labels sorted as
+    :func:`numpy.unique` sorts them. Groups of one size are solved together.
+    """
+    fe = _as_array(result.fe_params)
+    D = np.atleast_2d(np.asarray(result.cov_re, dtype=np.float64))
+    s2 = float(result.scale)
+    r = np.asarray(y, dtype=np.float64) - X @ fe
+    labels, inv = np.unique(groups, return_inverse=True)
+    order = np.argsort(inv, kind="stable")
+    sizes = np.bincount(inv)
+    starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+    p = X.shape[1]
+    B = np.zeros((p, p))
+    U = np.zeros((len(labels), p))
+    for m in np.unique(sizes):
+        g = np.flatnonzero(sizes == m)
+        rows = order[starts[g][:, None] + np.arange(m)]
+        Xg, Zg, rg = X[rows], exog_re[rows], r[rows]
+        V = Zg @ D @ np.swapaxes(Zg, 1, 2) + s2 * np.eye(m)
+        ViX = np.linalg.solve(V, Xg)
+        B += np.einsum("gmp,gmq->pq", Xg, ViX)
+        U[g] = np.einsum("gmp,gm->gp", ViX, rg)
+    return labels, U @ np.linalg.inv(B)[col]
+
+
 def _compute_all_metrics(
     result_full,
     X_full: np.ndarray,
@@ -465,6 +498,7 @@ def score_mixedlm(
     target: str = DEFAULT_ASSOCIATION_TARGET,
     wave_index: np.ndarray | None = None,
     area_id: np.ndarray | None = None,
+    return_term: bool = False,
 ) -> float | tuple[float, float] | dict[str, float]:
     """Score a greenery model term in a mixed-effects linear model.
 
@@ -488,6 +522,12 @@ def score_mixedlm(
     return_all
         Return a ``dict`` of all four metric values from the same fit (uses
         one extra fit for the LR test). Overrides ``return_pvalue``.
+    return_term
+        Return the scored term of the one full fit as ``{"coef", "se", "t",
+        "p", "n", "groups", "influence"}`` (NaN entries and no influence when
+        the model cannot be fit), with no null refit; ``groups`` and
+        ``influence`` as :func:`term_influence` returns them. Overrides
+        ``metric``, ``return_pvalue`` and ``return_all``.
     spatial_basis, spatial_method
         Optional coordinate basis and the adjustment method. With ``basis``
         the basis enters the model as extra fixed effects. ``none`` (or no
@@ -518,6 +558,9 @@ def score_mixedlm(
         )
 
     def _degenerate():
+        if return_term:
+            nan = float("nan")
+            return {"coef": nan, "se": nan, "t": nan, "p": nan, "n": int(len(y))}
         if return_all:
             return {
                 m: (float("nan") if nan_on_fail else _DEGENERATE[m])
@@ -583,6 +626,20 @@ def score_mixedlm(
     result_full = _fit_mixedlm(y, X_full, eids, exog_re)
     if result_full is None:
         return _degenerate()
+    if return_term:
+        coef = float(_as_array(result_full.fe_params)[g_col])
+        se = float(_as_array(result_full.bse_fe)[g_col])
+        p = float(_as_array(result_full.pvalues)[g_col])
+        groups, influence = term_influence(result_full, y, X_full, eids, exog_re, g_col)
+        return {
+            "coef": coef,
+            "se": se,
+            "t": coef / se if se > 0 else float("nan"),
+            "p": p,
+            "n": int(len(y)),
+            "groups": groups,
+            "influence": influence,
+        }
 
     # ── Null refits ─────────────────────────────────────────────
     # The null design drops the scored term only. Marginal R2 needs it under

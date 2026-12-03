@@ -76,6 +76,25 @@ _log = get_logger("FUSION")
 _WARNED_METRIC_BOUNDS: set[tuple] = set()
 
 
+def _flag_nonspecific(report: dict) -> dict:
+    """Set ``report["nonspecific"]`` to the controls flagged on the held-out
+    split of a negative-control report, warn when there are any, and return
+    the report."""
+    held = report["splits"].get("test") or {}
+    flagged = [k for k, v in held.get("controls", {}).items() if v.get("nonspecific")]
+    report["nonspecific"] = flagged
+    if flagged:
+        _log(
+            "WARN",
+            "Negative control(s) "
+            + ", ".join(f"'{k}'" for k in flagged)
+            + " carry an association indistinguishable from the "
+            "target's on the held-out split: part of the tuned "
+            "association is non-specific.",
+        )
+    return report
+
+
 def _finite_or_none(value) -> float | None:
     """``float(value)`` when it is finite, else ``None``.
 
@@ -9071,15 +9090,9 @@ class MetricFusionEngine:
         if not self.negative_control_columns:
             return None
         if self.is_panel:
-            _log(
-                "WARN",
-                "Negative controls are reported for one row per entity only; "
-                "skipped for this panel.",
+            return self._panel_negative_controls(
+                params, metric=metric, cluster_column=cluster_column
             )
-            return {
-                "skipped": "longitudinal",
-                "controls": list(self.negative_control_columns),
-            }
         df = self.apply_fusion(weights=dict(params))
         target = np.asarray(df["target"].values, dtype=np.float64)
         composite = np.asarray(df["composite"].values, dtype=np.float64)
@@ -9160,22 +9173,138 @@ class MetricFusionEngine:
                 for k in controls:
                     res["controls"][k]["spatial_adjustment"] = c_smooths[k][1]
             out["splits"][split] = res
-        flagged = [
-            k
-            for k, v in (out["splits"].get("test") or {}).get("controls", {}).items()
-            if v.get("nonspecific")
-        ]
-        out["nonspecific"] = flagged
-        if flagged:
+        return _flag_nonspecific(out)
+
+    def _panel_negative_controls(
+        self,
+        params: dict,
+        *,
+        metric: str | None,
+        cluster_column: str | None,
+    ) -> dict | None:
+        """:meth:`compute_negative_controls` for a panel target.
+
+        Each outcome (target and every control) gets the job's mixed-effects
+        model of its association term (level or greenery × time) on the frozen
+        composite, with the reporting covariates, wave terms and the job's
+        random effects; slopes are in SD units of the rows each fit uses. The
+        paired contrast's interval is entity-clustered (areas with
+        ``cluster_column``) from the two fits' per-entity influence terms
+        (:func:`negative_controls.panel_paired_contrast`), so no model is
+        refitted: one mixed-model fit of a large panel takes seconds to
+        minutes. No spatial smooth enters these fits. A
+        binary target (GEE) is skipped: its log-odds slope does not share a
+        scale with a control's.
+        """
+        from . import negative_controls as _nc
+
+        spec = self.longitudinal_spec
+        assert spec is not None
+        names = list(self.negative_control_columns)
+        if spec.scoring_metric in longitudinal.GEE_LOGIT_METRICS:
             _log(
                 "WARN",
-                "Negative control(s) "
-                + ", ".join(f"'{k}'" for k in flagged)
-                + " carry an association indistinguishable from the "
-                "target's on the held-out split: part of the tuned "
-                "association is non-specific.",
+                "Negative controls are not scored for a binary panel target; "
+                "skipped.",
             )
-        return out
+            return {"skipped": "binary panel", "controls": names}
+        df = self.apply_fusion(weights=dict(params))
+        eid, ysb = self._whole_data_longitudinal_keys(df)
+        if eid is None:
+            return None
+        target = np.asarray(df["target"].values, dtype=np.float64)
+        composite = np.asarray(df["composite"].values, dtype=np.float64)
+        cov = self._reporting_covariate_matrix(df)
+        wave = self._wave_labels_for_scoring(df)
+        controls = {}
+        for name in names:
+            values = self._reporting_raw_column(df, name)
+            if values is None:
+                _log("WARN", f"Negative control '{name}' not found; skipping.")
+                continue
+            controls[name] = values
+        if not controls:
+            return None
+        clusters = self._reporting_clusters(df, cluster_column)
+        if self._basis != "none":
+            _log(
+                "WARN",
+                "Panel negative controls are not adjusted for the spatial smooth.",
+            )
+        base = self._finite_rows(composite, ysb, cov)
+        base &= ~pd.isna(eid)
+        time_fixed = self._effective_time_fixed(spec)
+
+        def scorer(rows):
+            ysb_r = ysb[rows]
+            cov_r = None if cov is None else cov[rows]
+            wave_r = None if wave is None else wave[rows]
+
+            def fit(y, x, sub, entity):
+                return mixed_effects_scoring.score_mixedlm(
+                    "mixedlm_coef",
+                    y,
+                    x,
+                    entity_id=entity,
+                    years_since_baseline=ysb_r[sub],
+                    covariates=None if cov_r is None else cov_r[sub],
+                    include_time_fixed=time_fixed,
+                    random_slope=spec.random_slope_time,
+                    target=spec.association_target,
+                    wave_index=None if wave_r is None else wave_r[sub],
+                    return_term=True,
+                )
+
+            return fit
+
+        def objective(y, rows):
+            if metric not in mixed_effects_scoring.MIXEDLM_METRICS:
+                return None
+            try:
+                return _finite_or_none(
+                    mixed_effects_scoring.score_mixedlm(
+                        metric,
+                        y,
+                        composite[rows],
+                        entity_id=eid[rows],
+                        years_since_baseline=ysb[rows],
+                        covariates=None if cov is None else cov[rows],
+                        include_time_fixed=time_fixed,
+                        random_slope=spec.random_slope_time,
+                        target=spec.association_target,
+                        wave_index=None if wave is None else wave[rows],
+                        nan_on_fail=True,
+                    )
+                )
+            except Exception:
+                return None
+
+        test = self._test_entity_mask(df)
+        out: dict = {
+            "controls": list(controls),
+            "n_boot": 0,
+            "cluster_column": cluster_column if clusters is not None else None,
+            "metric": metric,
+            "model": f"mixedlm:{spec.association_target}",
+            "splits": {},
+        }
+        for split, mask in (("test", test), ("train_val", ~test)):
+            rows = np.flatnonzero(mask & base)
+            if len(rows) < 10:
+                continue
+            res = _nc.panel_transfer_test(
+                composite[rows],
+                target[rows],
+                {k: v[rows] for k, v in controls.items()},
+                scorer(rows),
+                eid[rows],
+                clusters=None if clusters is None else clusters[rows],
+            )
+            res["target"]["objective"] = objective(target[rows], rows)
+            for k, v in controls.items():
+                res["controls"][k]["objective"] = objective(v[rows], rows)
+            out["splits"][split] = res
+        return _flag_nonspecific(out)
 
     def _applied_exposures(
         self, df: pd.DataFrame, exposures: "dict | None", label: str
