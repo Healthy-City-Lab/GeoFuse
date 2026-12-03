@@ -321,7 +321,13 @@ sweep's shortlist cell, and the two disagree where the grid is flat.
 `peak_radius_m` is the kernel peak in buffer space and
 `peak_radius_width_vs_prior` how much the data narrowed it (near 1 means the
 prior is speaking back); `radius_prior` (rungs / range) and `ladder` (linear
-with its step, or log with its rung count) say what that prior was. `r50_m` and `r90_m` (intervals in `r50_ci_low` /
+with its step, or log with its rung count) say what that prior was. The
+results bundle's posterior block records the priors the fit used under
+`priors` (every key, defaults included) and the prior intervals the width
+ratios are read against: `weight_prior_cis`, `peak_radius_prior_cis` and
+`aggregator_prior_cis` per term, with `weight_prior_ci`,
+`peak_radius_prior_ci` and `aggregator_prior_ci` holding the one interval
+they share, or empty when the priors differ by term. `r50_m` and `r90_m` (intervals in `r50_ci_low` /
 `r50_ci_high` and `r90_ci_low` / `r90_ci_high`) are the distances holding half
 and 90 % of the implied radial weight, which is where the influence sits on the
 ground; for percentile aggregators they are a mean-equivalent approximation.

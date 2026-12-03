@@ -318,6 +318,33 @@ without changing what the posterior targets:
 | `outer_posterior_draws` (**Draws on later splits**) | unset (as the first) | Draws per chain on the later splits only; their warm-up follows unless `outer_posterior_warmup` is set |
 | `outer_posterior_warmup` / `outer_posterior_chains` | unset (as the first) | Warm-up and chains on the later splits only (run file and command line) |
 
+### Posterior priors
+
+`posterior_priors` (run file and command line; the Fusion tab uses the
+defaults) sets any prior of the index posterior for every fit of the study: the
+composite, each single channel, the null refits, re-tunes and repeated splits.
+Keys left out keep their defaults; per-channel keys take one number for every
+channel or a table by channel name, and a channel the table leaves out keeps
+its default.
+
+| Key | Default | Prior |
+| --- | --- | --- |
+| `mu_center`, `mu_scale` | the ladder's log rungs (or range) | Normal location of the radius kernel, in log metres (`log(500)` = 6.21); per channel |
+| `kw_loc`, `kw_scale` | `log(mu_scale default)`, 0.75 | LogNormal width of the radius kernel; per channel |
+| `radius_concentration` | 1 (range prior: the log-width shares) | Dirichlet over the rungs, for `radius_kernel = "dirichlet"` |
+| `aggregator_concentration` | 1 | Dirichlet over the statistics; per channel |
+| `weight_concentration`, `interaction_concentration` | 1 | Dirichlet over the channel weights (per channel) and the synergy terms |
+| `beta_scale`, `sigma_scale`, `sigma_u_scale` | 1, 2, 1 | Normal effect, HalfNormal residual SD and panel entity-intercept SD |
+
+```toml
+[defaults.fusion.posterior_priors]
+mu_center = { ndvi = 6.9 }      # kernel location near 1 km for NDVI
+mu_scale = 0.5
+weight_concentration = { ndvi = 2, gvi = 1 }
+```
+
+On the command line: `--posterior-priors '{"mu_center": {"ndvi": 6.9}}'`.
+
 A warm-started fit is checked against the fit it started from: when its
 largest R-hat is above 1.01, or its effective sample size is below both 80 % of
 the source's (per draw) and 100 per chain, it is refitted cold with a warning. Every fit records

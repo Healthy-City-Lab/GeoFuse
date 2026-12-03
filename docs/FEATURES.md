@@ -218,6 +218,14 @@ Nothing below is pre-specified.
   each rung by the distance it covers, so the prior on the scale does not
   depend on how densely the ladder was sampled; the rung-based prior, the
   default, follows the listed rungs.
+- **Priors you can set.** Every prior of the posterior (the kernel's location
+  and width per channel, the aggregator and weight concentrations, the scales
+  of the effect, the residual and a panel's entity intercept) can be set for a
+  study; unset ones keep their defaults, and a study without priors draws
+  exactly what it drew before the option existed. The posterior records the
+  priors it used, and every prior interval and width ratio is read from them.
+  A narrower prior is only as good as the finding behind it: take one from a
+  result that passed a negative-control check and held on independent data.
 - **Aggregation statistic.** Mean, median or a percentile of the values inside
   that buffer.
 - **Functional form.** A weighted average of the raw channel values, or a
