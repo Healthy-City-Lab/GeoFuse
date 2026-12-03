@@ -1050,6 +1050,26 @@ def _dirichlet_prior_ci(k: int, q=(0.025, 0.975)) -> tuple[float, float]:
     return tuple(float(1.0 - (1.0 - p) ** (1.0 / (k - 1))) for p in q)
 
 
+def _dirichlet_prior_cis(alpha, q=(0.025, 0.975)) -> list[tuple[float, float]]:
+    """Central interval of each component of ``Dirichlet(alpha)``: component
+    i is ``Beta(alpha_i, sum(alpha) - alpha_i)``. All-ones concentrations take
+    the closed form of :func:`_dirichlet_prior_ci`."""
+    from scipy.stats import beta
+
+    a = np.asarray(alpha, dtype=np.float64)
+    if len(a) <= 1 or np.all(a == 1.0):
+        return [_dirichlet_prior_ci(len(a), q)] * len(a)
+    return [
+        tuple(float(v) for v in beta.ppf(q, ai, a.sum() - ai)) for ai in a
+    ]
+
+
+def _shared(cis):
+    """The one interval every component has, or ``None`` when they differ."""
+    cis = [tuple(c) for c in cis]
+    return list(cis[0]) if cis and all(c == cis[0] for c in cis) else None
+
+
 #: How the radius kernel's prior is tied to the ladder. ``rungs`` takes the
 #: location prior from the listed rungs (mean and SD of their log radii) and
 #: weighs every rung alike, so a ladder that is dense at its top pulls the
@@ -1252,6 +1272,8 @@ class IndexPosterior:
     rung_area: np.ndarray | None = None  # (nC, nR), None means r²
     # The fit's adapted sampler (warm_start_from), for refits to start from.
     warm_start: dict | None = None
+    # The priors the fit used (resolve_priors); None means the defaults.
+    priors: dict | None = None
 
     def weight_labels(self) -> list[str]:
         """One label per weight, so the interactions are not read as channels.
@@ -1371,10 +1393,24 @@ class IndexPosterior:
         out["distance_area"] = "r^2" if self.rung_area is None else "observed"
         return out
 
+    def resolved_priors(self) -> dict:
+        """The priors the fit used: :attr:`priors`, else the defaults."""
+        if self.priors is not None:
+            return self.priors
+        return resolve_priors(
+            None,
+            n_channels=len(self.channels),
+            n_terms=self.weights.shape[1] - len(self.channels),
+            radii=self.radii or None,
+            radius_prior=self.radius_prior,
+            n_stats=len(self.stats) or 1,
+        )
+
     def summary(self) -> dict:
+        priors = self.resolved_priors()
         lo, hi = np.percentile(self.beta, [2.5, 97.5])
         w_lo, w_hi = np.percentile(self.weights, [2.5, 97.5], axis=0)
-        w_prior = _dirichlet_prior_ci(self.weights.shape[1])
+        w_priors = _dirichlet_prior_cis(priors["weight_concentration"])
         pr2 = self.partial_r2()
         out = {
             "channels": list(self.channels),
@@ -1384,10 +1420,13 @@ class IndexPosterior:
             "weight_mean": self.weights.mean(0).tolist(),
             "weight_ci_low": np.atleast_1d(w_lo).tolist(),
             "weight_ci_high": np.atleast_1d(w_hi).tolist(),
-            "weight_prior_ci": list(w_prior),
+            "weight_prior_ci": _shared(w_priors),
+            "weight_prior_cis": [list(c) for c in w_priors],
             "weight_width_ratio": [
-                _width_ratio(a, b, *w_prior)
-                for a, b in zip(np.atleast_1d(w_lo), np.atleast_1d(w_hi), strict=True)
+                _width_ratio(a, b, *p)
+                for a, b, p in zip(
+                    np.atleast_1d(w_lo), np.atleast_1d(w_hi), w_priors, strict=True
+                )
             ],
             "beta_mean": float(self.beta.mean()),
             "beta_ci_low": float(lo),
@@ -1405,6 +1444,7 @@ class IndexPosterior:
             ),
             "radius_kernel": self.radius_kernel,
             "radius_prior": self.radius_prior,
+            "priors": priors_record(priors),
         }
 
         if self.radius_weights is not None:
@@ -1413,35 +1453,43 @@ class IndexPosterior:
             out["projected_pick"] = [list(p) for p in self.projected_pick()]
             out.update(self.distance_decay())
         if self.peak_radius is not None:
-            center, spread = _radius_prior(self.radii, self.radius_prior)
-            prior = (
-                float(np.exp(center - 1.96 * spread)),
-                float(np.exp(center + 1.96 * spread)),
-            )
+            p_priors = [
+                (float(np.exp(c - 1.96 * s)), float(np.exp(c + 1.96 * s)))
+                for c, s in zip(priors["mu_center"], priors["mu_scale"], strict=True)
+            ]
             p_lo, p_hi = np.percentile(self.peak_radius, [2.5, 97.5], axis=0)
             out["peak_radius_mean"] = self.peak_radius.mean(0).tolist()
             out["peak_radius_ci_low"] = np.atleast_1d(p_lo).tolist()
             out["peak_radius_ci_high"] = np.atleast_1d(p_hi).tolist()
-            out["peak_radius_prior_ci"] = list(prior)
+            out["peak_radius_prior_ci"] = _shared(p_priors)
+            out["peak_radius_prior_cis"] = [list(p) for p in p_priors]
             out["peak_radius_width_ratio"] = [
-                _width_ratio(a, b, *prior)
-                for a, b in zip(np.atleast_1d(p_lo), np.atleast_1d(p_hi), strict=True)
+                _width_ratio(a, b, *p)
+                for a, b, p in zip(
+                    np.atleast_1d(p_lo), np.atleast_1d(p_hi), p_priors, strict=True
+                )
             ]
         if self.kernel_width is not None:
             out["kernel_width_mean"] = self.kernel_width.mean(0).tolist()
         if self.aggregator_weights is not None:
             a_lo, a_hi = np.percentile(self.aggregator_weights, [2.5, 97.5], axis=0)
-            a_prior = _dirichlet_prior_ci(self.aggregator_weights.shape[2])
+            a_priors = [
+                _dirichlet_prior_cis(row) for row in priors["aggregator_concentration"]
+            ]
             out["stats"] = list(self.stats)
             out["aggregator_mean"] = self.aggregator_weights.mean(0).tolist()
             out["aggregator_ci_low"] = a_lo.tolist()
             out["aggregator_ci_high"] = a_hi.tolist()
-            out["aggregator_prior_ci"] = list(a_prior)
+            out["aggregator_prior_ci"] = _shared([c for row in a_priors for c in row])
+            out["aggregator_prior_cis"] = [[list(c) for c in row] for row in a_priors]
             out["aggregator_uniform"] = 1.0 / self.aggregator_weights.shape[2]
             out["aggregator_informative"] = self.informative_aggregators()
             out["aggregator_width_ratio"] = [
-                [_width_ratio(a, b, *a_prior) for a, b in zip(lo_c, hi_c, strict=True)]
-                for lo_c, hi_c in zip(a_lo, a_hi, strict=True)
+                [
+                    _width_ratio(a, b, *p)
+                    for a, b, p in zip(lo_c, hi_c, p_c, strict=True)
+                ]
+                for lo_c, hi_c, p_c in zip(a_lo, a_hi, a_priors, strict=True)
             ]
         return out
 
@@ -1638,6 +1686,170 @@ def panel_entities(entities, *, warn: bool = True):
     return None
 
 
+#: Prior settings :func:`fit` takes in ``priors``; a key left out keeps the
+#: default below. Per-channel keys take a number for every channel or one per
+#: channel (NaN keeps that channel's default); the rest take one number.
+#:
+#: - ``mu_center``, ``mu_scale``: the radius kernel's location, Normal in
+#:   log-metres; default from the ladder (:func:`_radius_prior`).
+#: - ``kw_loc``, ``kw_scale``: its width, LogNormal; default
+#:   ``(log(mu_scale default), 0.75)``.
+#: - ``radius_concentration``: the Dirichlet radius kernel's concentration;
+#:   default 1 per rung, or the log-width shares under ``radius_prior="range"``.
+#: - ``aggregator_concentration``: the aggregator blend's Dirichlet, per
+#:   channel, the same for every statistic; default 1.
+#: - ``weight_concentration``: the channel weights' Dirichlet, per channel;
+#:   ``interaction_concentration`` for every synergy term; default 1.
+#: - ``beta_scale`` (Normal), ``sigma_scale`` (HalfNormal) and
+#:   ``sigma_u_scale`` (HalfNormal, a panel's entity intercept): defaults
+#:   1, 2 and 1.
+PRIOR_KEYS = (
+    "mu_center",
+    "mu_scale",
+    "kw_loc",
+    "kw_scale",
+    "radius_concentration",
+    "aggregator_concentration",
+    "weight_concentration",
+    "interaction_concentration",
+    "beta_scale",
+    "sigma_scale",
+    "sigma_u_scale",
+)
+#: The :data:`PRIOR_KEYS` set per channel.
+CHANNEL_PRIOR_KEYS = (
+    "mu_center",
+    "mu_scale",
+    "kw_loc",
+    "kw_scale",
+    "aggregator_concentration",
+    "weight_concentration",
+)
+
+
+def check_priors(priors) -> dict:
+    """``priors`` with every value a float or a list of floats, or
+    :class:`ValueError` naming the key: unknown keys, a list on a scalar key,
+    and values that must be positive (all but the log-scale locations
+    ``mu_center`` and ``kw_loc``) are refused."""
+    out = {}
+    for key, value in (priors or {}).items():
+        if key not in PRIOR_KEYS:
+            raise ValueError(f"Unknown prior {key!r}; expected one of {PRIOR_KEYS}.")
+        arr = np.asarray(value, dtype=np.float64)
+        if arr.ndim > 1 or (arr.ndim == 1 and key not in CHANNEL_PRIOR_KEYS):
+            raise ValueError(f"Prior {key!r} takes one number per channel or one.")
+        given = arr[np.isfinite(arr)]
+        if key not in ("mu_center", "kw_loc") and (given <= 0).any():
+            raise ValueError(f"Prior {key!r} must be above 0.")
+        out[key] = arr.tolist() if arr.ndim else float(arr)
+    return out
+
+
+def priors_for_channels(priors, channels) -> dict | None:
+    """``priors`` whose per-channel keys may name channels, as :func:`fit`
+    takes them.
+
+    A per-channel key given as a table (``{"ndvi": 6.2}``) becomes a list over
+    ``channels``, NaN (the default) for a channel the table leaves out; names
+    of other channels are ignored, so one table serves the composite and each
+    single-channel study. Numbers and lists pass through. ``None`` or an empty
+    table gives ``None``.
+    """
+    if not priors:
+        return None
+    out = {}
+    for key, value in priors.items():
+        if isinstance(value, dict):
+            if key not in CHANNEL_PRIOR_KEYS:
+                raise ValueError(f"Prior {key!r} takes one number, not a table.")
+            value = [float(value.get(c, np.nan)) for c in channels]
+        out[key] = value
+    return check_priors(out)
+
+
+def resolve_priors(
+    priors=None,
+    *,
+    n_channels: int,
+    n_terms: int = 0,
+    radii=None,
+    radius_prior: str = "rungs",
+    radius_mask=None,
+    n_stats: int = 1,
+) -> dict:
+    """Every prior :func:`fit` uses, as arrays of its shapes.
+
+    Starts from the defaults (which depend on the ladder ``radii`` and
+    ``radius_prior``) and overrides them with ``priors`` (:func:`check_priors`);
+    a NaN entry of a per-channel list keeps that channel's default. Radius keys
+    are left out without ``radii``.
+    """
+    given = check_priors(priors)
+    nc = int(n_channels)
+
+    def channel(key, default):
+        value = np.broadcast_to(np.asarray(default, dtype=np.float64), (nc,)).copy()
+        if key in given:
+            arr = np.asarray(given[key], dtype=np.float64)
+            if arr.ndim and len(arr) != nc:
+                raise ValueError(
+                    f"Prior {key!r} has {len(arr)} values for {nc} channels."
+                )
+            arr = np.broadcast_to(arr, (nc,))
+            value = np.where(np.isfinite(arr), arr, value)
+        return value
+
+    def scalar(key, default):
+        return float(given.get(key, default))
+
+    out = {}
+    if radii is not None:
+        nr = len(radii)
+        center, spread = _radius_prior(radii, radius_prior)
+        out["mu_center"] = channel("mu_center", center)
+        out["mu_scale"] = channel("mu_scale", spread)
+        out["kw_loc"] = channel("kw_loc", math.log(spread))
+        out["kw_scale"] = channel("kw_scale", 0.75)
+        if "radius_concentration" in given:
+            conc = np.full((nc, nr), scalar("radius_concentration", 1.0))
+        elif radius_prior == "range":
+            mask = (
+                np.ones((nc, nr), dtype=bool)
+                if radius_mask is None
+                else np.asarray(radius_mask, dtype=bool)
+            )
+            widths = log_widths(radii, mask)
+            n_rungs = np.maximum(mask.sum(axis=1, keepdims=True), 1)
+            totals = widths.sum(axis=1, keepdims=True)
+            totals = np.where(totals > 0, totals, 1.0)
+            conc = np.where(mask & (widths > 0), n_rungs * widths / totals, 1.0)
+        else:
+            conc = np.ones((nc, nr))
+        out["radius_concentration"] = conc
+    out["aggregator_concentration"] = np.repeat(
+        channel("aggregator_concentration", 1.0)[:, None], int(n_stats), axis=1
+    )
+    out["weight_concentration"] = np.concatenate(
+        [
+            channel("weight_concentration", 1.0),
+            np.full(int(n_terms), scalar("interaction_concentration", 1.0)),
+        ]
+    )
+    out["beta_scale"] = scalar("beta_scale", 1.0)
+    out["sigma_scale"] = scalar("sigma_scale", 2.0)
+    out["sigma_u_scale"] = scalar("sigma_u_scale", 1.0)
+    return out
+
+
+def priors_record(resolved: dict) -> dict:
+    """A :func:`resolve_priors` result as plain lists and floats (JSON)."""
+    return {
+        k: (np.asarray(v).tolist() if isinstance(v, np.ndarray) else float(v))
+        for k, v in resolved.items()
+    }
+
+
 def fit(
     E,
     y,
@@ -1659,6 +1871,7 @@ def fit(
     likelihood="auto",
     cross_products=None,
     warm_start=None,
+    priors=None,
 ):
     """NUTS over every unknown the index has: scale, aggregation, weights, form.
 
@@ -1710,6 +1923,9 @@ def fit(
     ``warm_start`` (:func:`warm_start_from`) starts the sampler from another
     fit's adapted step size, mass matrix and posterior mean, re-adapting over
     the warm start's shorter ``warmup``.
+
+    ``priors`` overrides the model's priors (:data:`PRIOR_KEYS`,
+    :func:`resolve_priors`); ``None`` keeps every default.
     """
     # Before the first JAX operation below, which fixes the device count.
     reserve_host_devices(chains)
@@ -1769,12 +1985,27 @@ def fit(
         if radius_prior == "range":
             widths = log_widths(radii, mask)
             log_width = jnp.asarray(np.log(np.where(widths > 0, widths, 1.0)))
-            n_rungs = np.maximum(mask.sum(axis=1, keepdims=True), 1)
-            totals = widths.sum(axis=1, keepdims=True)
-            totals = np.where(totals > 0, totals, 1.0)
-            concentration = jnp.asarray(
-                np.where(mask & (widths > 0), n_rungs * widths / totals, 1.0)
-            )
+    P = resolve_priors(
+        priors,
+        n_channels=nc,
+        n_terms=nterm,
+        radii=radii if joint else None,
+        radius_prior=radius_prior,
+        radius_mask=mask if joint else None,
+        n_stats=shape[3] if joint else 1,
+    )
+    given = check_priors(priors)
+
+    def prior(key, default):
+        # A default keeps the expression the model has always used, so a fit
+        # without ``priors`` draws exactly what it drew before they existed.
+        return jnp.asarray(P[key]) if key in given else default
+
+    weight_conc = (
+        jnp.asarray(P["weight_concentration"])
+        if {"weight_concentration", "interaction_concentration"} & set(given)
+        else jnp.ones(nc + nterm)
+    )
     if nterm:
         raw = design.grid(design_channels)
         raw = jnp.asarray(np.where(mask[None, :, :, None], np.nan_to_num(raw), 0.0))
@@ -1806,21 +2037,28 @@ def fit(
         # a distribution, silently dropping the channel from those draws.
         if radius_kernel == "lognormal":
             mu = numpyro.sample(
-                "mu", dist.Normal(center, spread).expand([nc]).to_event(1)
+                "mu",
+                dist.Normal(prior("mu_center", center), prior("mu_scale", spread))
+                .expand([nc])
+                .to_event(1),
             )
             sd = numpyro.sample(
-                "kw", dist.LogNormal(math.log(spread), 0.75).expand([nc]).to_event(1)
+                "kw",
+                dist.LogNormal(
+                    prior("kw_loc", math.log(spread)), prior("kw_scale", 0.75)
+                )
+                .expand([nc])
+                .to_event(1),
             )
             logk = -0.5 * ((log_r[None, :] - mu[:, None]) / sd[:, None]) ** 2
             if radius_prior == "range":
                 logk = logk + log_width
         elif radius_kernel == "dirichlet":
-            if radius_prior == "range":
-                kr = numpyro.sample("kr", dist.Dirichlet(concentration).to_event(1))
+            if "radius_concentration" in given or radius_prior == "range":
+                kr_prior = dist.Dirichlet(jnp.asarray(P["radius_concentration"]))
             else:
-                kr = numpyro.sample(
-                    "kr", dist.Dirichlet(jnp.ones(nr)).expand([nc]).to_event(1)
-                )
+                kr_prior = dist.Dirichlet(jnp.ones(nr)).expand([nc])
+            kr = numpyro.sample("kr", kr_prior.to_event(1))
             logk = jnp.log(kr + 1e-30)
         elif radius_prior == "range":
             logk = log_width * jnp.ones((nc, nr))
@@ -1831,9 +2069,12 @@ def fit(
         k = jnp.exp(logk)
         k = numpyro.deterministic("radius_w", k / jnp.sum(k, axis=-1, keepdims=True))
         if aggregator == "dirichlet":
-            a = numpyro.sample(
-                "a", dist.Dirichlet(jnp.ones(ns)).expand([nc]).to_event(1)
+            a_prior = (
+                dist.Dirichlet(jnp.asarray(P["aggregator_concentration"]))
+                if "aggregator_concentration" in given
+                else dist.Dirichlet(jnp.ones(ns)).expand([nc])
             )
+            a = numpyro.sample("a", a_prior.to_event(1))
         else:
             a = jnp.ones((nc, ns)) / ns
         return k, a
@@ -1857,13 +2098,13 @@ def fit(
             cyv = cyv / sd
         else:
             M, cyv = S_j[:, 0, :, 0], cy_j[:, 0]
-        w = numpyro.sample("w", dist.Dirichlet(jnp.ones(nc)))
+        w = numpyro.sample("w", dist.Dirichlet(weight_conc))
         see_raw = jnp.maximum(w @ M @ w, 0.0)
         sd_e = jnp.maximum(jnp.sqrt(see_raw / n_rows), 1e-9)
         see = see_raw / sd_e**2  # sum of e² of the standardised index
         sye = (w @ cyv) / sd_e  # sum of y·e
-        beta = numpyro.sample("beta", dist.Normal(0.0, 1.0))
-        sigma = numpyro.sample("sigma", dist.HalfNormal(2.0))
+        beta = numpyro.sample("beta", dist.Normal(0.0, P["beta_scale"]))
+        sigma = numpyro.sample("sigma", dist.HalfNormal(P["sigma_scale"]))
         # sum of (y - beta e)², written so float32 keeps its precision.
         fit_part = sye**2 / jnp.maximum(see, 1e-12)
         rss = (yy - fit_part) + see * (beta - sye / jnp.maximum(see, 1e-12)) ** 2
@@ -1876,20 +2117,20 @@ def fit(
 
     def model(Ej, yj):
         v, k, a = contract(Ej) if joint else (Ej, None, None)
-        w = numpyro.sample("w", dist.Dirichlet(jnp.ones(nc + nterm)))
+        w = numpyro.sample("w", dist.Dirichlet(weight_conc))
         e = v @ w[:nc]
         if nterm:
             T = interaction_columns(raw, k, a, collapse_j, basis_j, jnp)
             e = e + T @ w[nc:]
         e = (e - e.mean()) / jnp.maximum(e.std(), 1e-9)
-        beta = numpyro.sample("beta", dist.Normal(0.0, 1.0))
-        sigma = numpyro.sample("sigma", dist.HalfNormal(2.0))
+        beta = numpyro.sample("beta", dist.Normal(0.0, P["beta_scale"]))
+        sigma = numpyro.sample("sigma", dist.HalfNormal(P["sigma_scale"]))
         if codes is None:
             numpyro.sample("obs", dist.Normal(beta * e, sigma), obs=yj)
             return
         # Marginal log-likelihood of an exchangeable block of size m, from the
         # block's residual sum and sum of squares.
-        sigma_u = numpyro.sample("sigma_u", dist.HalfNormal(1.0))
+        sigma_u = numpyro.sample("sigma_u", dist.HalfNormal(P["sigma_u_scale"]))
         r = yj - beta * e
         s1 = jax.ops.segment_sum(r, codes, num_segments=n_groups)
         s2 = jax.ops.segment_sum(r * r, codes, num_segments=n_groups)
@@ -1977,12 +2218,14 @@ def posterior_from(
     rung_sd=None,
     rung_area=None,
     radius_prior="rungs",
+    priors=None,
 ) -> IndexPosterior:
     """Posterior summaries from a fitted :func:`fit`.
 
     ``rung_sd`` (channel, rung) puts the distance-decay summaries on the raw
     exposure scale; ``rung_area`` replaces the ``r²`` area measure with an
-    observed pixel or point count per rung.
+    observed pixel or point count per rung. ``priors`` are the fit's
+    (:func:`resolve_priors`); the prior intervals are read from them.
     """
     import arviz as az
 
@@ -2040,6 +2283,7 @@ def posterior_from(
         rung_area=(
             None if rung_area is None else np.asarray(rung_area, dtype=np.float64)
         ),
+        priors=priors,
     )
     # The grid is in the model, so the cell the composite is built from is the
     # posterior's own projection rather than a pick made before it ran.
@@ -2083,6 +2327,7 @@ def grid_posterior(
     entities=None,
     design=None,
     warm_start=None,
+    priors=None,
 ):
     """The joint model over the whole grid of the index channels, summarised.
 
@@ -2093,7 +2338,9 @@ def grid_posterior(
     and ``design`` the synergy form's terms; both travel in ``grid_kwargs``.
     ``warm_start`` (:func:`warm_start_from`, :func:`synergy_warm_start`)
     starts the sampler from another fit; the posterior's own adapted sampler
-    is returned as ``posterior.warm_start`` for the next fit.
+    is returned as ``posterior.warm_start`` for the next fit. ``priors``
+    (:data:`PRIOR_KEYS`) travel in ``grid_kwargs`` too, so every refit uses
+    them; the posterior records them resolved.
     """
     grid = np.asarray(Xr)[:, list(channel_index), :, :]
     radius_mask = np.zeros((len(channels), len(radii)), dtype=bool)
@@ -2109,6 +2356,7 @@ def grid_posterior(
         "entities": entities,
         "design": design,
         "design_channels": tuple(channel_index),
+        "priors": priors,
     }
     mcmc = fit(
         grid,
@@ -2132,6 +2380,15 @@ def grid_posterior(
         radius_prior=radius_prior,
         rung_sd=(
             None if column_sd is None else rung_sd_from(column_sd, channel_index, stats)
+        ),
+        priors=resolve_priors(
+            priors,
+            n_channels=len(channels),
+            n_terms=len(synergy_combos(len(channels))) if form == "synergy" else 0,
+            radii=radii,
+            radius_prior=radius_prior,
+            radius_mask=radius_mask,
+            n_stats=len(stats),
         ),
     )
     post.warm_start = warm_start_from(mcmc)
