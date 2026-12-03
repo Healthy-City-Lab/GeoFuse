@@ -281,11 +281,13 @@ def _capture_args(p: dict) -> dict:
     args["sample_at_panorama"] = bool(
         p.get("sample_at_panorama", _GVI_DEFAULTS["sample_at_panorama"])
     )
+    args["sampling"] = str(p.get("sampling") or _GVI_DEFAULTS["sampling"])
     if p.get("preset"):
         args["preset"] = p["preset"]
     return args
 
 
+_GVI_SAMPLING_LABELS = {"grid": "Grid points", "area": "Every panorama in the area"}
 _GVI_DOWNLOAD_LABELS = {"package": "Package (Scraper)", "api": "API (Street View)"}
 # Preset setting -> session-state key of the widget that holds it.
 _GVI_PRESET_KEYS = {
@@ -1031,6 +1033,19 @@ def _render_gvi_settings_map() -> None:
                 help=(
                     "Expand the study area outward by this distance (metres) before "
                     "building the sampling grid."
+                ),
+            )
+            st.selectbox(
+                "Sampling",
+                list(_GVI_SETTINGS["sampling"].choices),
+                format_func=_GVI_SAMPLING_LABELS.get,
+                key="gvi_sampling",
+                help=(
+                    "Grid points: each point of the sampling grid takes the "
+                    "nearest panorama. Every panorama in the area: every "
+                    "panorama Google lists inside the study area, written where "
+                    "it was taken (keyless download only; the grid resolution is "
+                    "then unused)."
                 ),
             )
             st.checkbox(
