@@ -333,7 +333,7 @@ class _RescaledFit:
         return getattr(self._result, name)
 
 
-def _fit_mixedlm_once(outcome, X, groups, exog_re, *, reml: bool):
+def _fit_mixedlm_once(outcome, X, groups, exog_re, *, reml: bool, method="lbfgs"):
     """One MixedLM fit attempt; ``None`` on any failure or non-convergence."""
     from statsmodels.regression.mixed_linear_model import MixedLM
 
@@ -341,7 +341,7 @@ def _fit_mixedlm_once(outcome, X, groups, exog_re, *, reml: bool):
         model = MixedLM(endog=outcome, exog=X, groups=groups, exog_re=exog_re)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            result = model.fit(method="lbfgs", reml=reml)
+            result = model.fit(method=method, reml=reml)
         if result is None:
             return None
         # Some statsmodels versions surface convergence via ``.converged``.
@@ -374,22 +374,28 @@ def _fit_mixedlm(
     in [0, 1] next to indicator columns and a time term in years — can stall
     lbfgs even though the model is perfectly identified, so a failed fit is
     retried on the column-scaled design and reported back in the caller's units
-    via :class:`_RescaledFit`. A genuinely rank-deficient design still fails.
+    via :class:`_RescaledFit`. When lbfgs fails on both, bfgs gets the same two
+    attempts: on a random-intercept-only panel lbfgs can step to an extreme
+    intercept variance where ``X'V⁻¹X`` is singular, a point bfgs does not
+    visit. A fit lbfgs completes is never refitted. A genuinely rank-deficient
+    design still fails.
 
     ``reml=True`` (default) is the right estimator for variance components and
     for the scoring metrics. AIC/BIC comparisons across models with **different
     fixed effects** must pass ``reml=False`` — REML likelihoods aren't
     comparable when the fixed-effects design changes.
     """
-    result = _fit_mixedlm_once(outcome, X, groups, exog_re, reml=reml)
-    if result is not None:
-        return result
-
     scales = _column_scales(X)
-    if np.allclose(scales, 1.0):
-        return None
-    scaled = _fit_mixedlm_once(outcome, X / scales, groups, exog_re, reml=reml)
-    return None if scaled is None else _RescaledFit(scaled, scales)
+    for method in ("lbfgs", "bfgs"):
+        kw = {"reml": reml, "method": method}
+        result = _fit_mixedlm_once(outcome, X, groups, exog_re, **kw)
+        if result is not None:
+            return result
+        if not np.allclose(scales, 1.0):
+            scaled = _fit_mixedlm_once(outcome, X / scales, groups, exog_re, **kw)
+            if scaled is not None:
+                return _RescaledFit(scaled, scales)
+    return None
 
 
 def _as_array(x) -> np.ndarray:
