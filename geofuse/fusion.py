@@ -95,6 +95,14 @@ def _flag_nonspecific(report: dict) -> dict:
     return report
 
 
+def _period_label(value) -> str:
+    """An element period as a greenery label: a whole year as ``"2015"``,
+    anything else as written (``"2015-07"``)."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def _finite_or_none(value) -> float | None:
     """``float(value)`` when it is finite, else ``None``.
 
@@ -452,6 +460,13 @@ class MetricFusionEngine:
         weight_column: str | None = None,
         weight_search: bool = False,
         posterior_priors: dict | None = None,
+        exposure_id_column: str | None = None,
+        exposure_locations: str | None = None,
+        exposure_weight_column: str | None = None,
+        exposure_period_column: str | None = None,
+        exposure_wave_column: str | None = None,
+        exposure_category_column: str | None = None,
+        exposure_categories: "list[str] | None" = None,
         null_group_column: str | None = None,
         spatial_adjust_df: "list[int] | tuple[int, ...] | None" = None,
         spatial_adjust_criterion: str = "aic",
@@ -552,6 +567,20 @@ class MetricFusionEngine:
             weight_search: the search itself (residualising, sweep,
                 posterior and its null refits) weighted by
                 ``weight_column``: a weighted likelihood. Linear form only.
+            exposure_id_column: exposure through several weighted
+                elements per entity (time-weighted locations, a GPS
+                trace): the entity id column. The elements come from
+                ``exposure_locations`` (a vector file, one row per element,
+                joined on this column), or else from the target itself
+                (several rows per id; the first row is the entity's).
+                Each element reads its own CGI cells; its weight
+                (``exposure_weight_column``, 1 when unset) is its share of
+                the entity's exposure. ``exposure_period_column`` names the
+                greenery period an element reads (a year or year-month label
+                with its own greenery files; longitudinal and year-aware
+                runs), ``exposure_wave_column`` ties an element to one wave
+                of a panel, and ``exposure_category_column`` with
+                ``exposure_categories`` keeps only those categories.
             posterior_priors: priors of the index posterior
                 (``bayesian_index.PRIOR_KEYS``), per-channel keys as numbers
                 or ``{channel: number}`` tables; every posterior of the study
@@ -941,6 +970,19 @@ class MetricFusionEngine:
             raise ValueError("weight_search needs a weight_column.")
         self.null_group_column: str | None = null_group_column or None
         self.posterior_priors: dict | None = dict(posterior_priors or {}) or None
+        self.exposure_id_column: str | None = exposure_id_column or None
+        self.exposure_locations: str | None = exposure_locations or None
+        self.exposure_weight_column: str | None = exposure_weight_column or None
+        self.exposure_period_column: str | None = exposure_period_column or None
+        self.exposure_wave_column: str | None = exposure_wave_column or None
+        self.exposure_category_column: str | None = exposure_category_column or None
+        self.exposure_categories: list[str] = [
+            str(c) for c in (exposure_categories or [])
+        ]
+        if self.exposure_locations and not self.exposure_id_column:
+            raise ValueError("exposure_locations needs exposure_id_column.")
+        self._exposure_source: gpd.GeoDataFrame | None = None
+        self._extra_greenery_labels: list[str] = []
         bayesian_index.priors_for_channels(self.posterior_priors, ())
         # Spatial+ (penalized smooths per group) and the scale selection.
         from . import spatial_plus as _sp
@@ -1270,10 +1312,143 @@ class MetricFusionEngine:
                 getattr(self, "weight_column", None),
                 getattr(self, "null_group_column", None),
                 getattr(self, "spatial_plus_groups_column", None),
+                *self._exposure_columns,
             )
             if c
         ]
         return [*self.negative_control_columns, *self.comparator_columns, *extra]
+
+    @property
+    def _exposure_columns(self) -> list[str]:
+        """Target columns the exposure elements are read from, when the target
+        holds the elements itself; the id column always."""
+        if not getattr(self, "exposure_id_column", None):
+            return []
+        own = [] if self.exposure_locations else [
+            self.exposure_weight_column,
+            self.exposure_period_column,
+            self.exposure_wave_column,
+            self.exposure_category_column,
+        ]
+        return [c for c in (self.exposure_id_column, *own) if c]
+
+    def _greenery_labels(self) -> list[str]:
+        """Labels of the greenery file sets: the spec's waves, then the
+        element periods that are not waves."""
+        spec = self.longitudinal_spec
+        assert spec is not None
+        return [*spec.wave_labels, *getattr(self, "_extra_greenery_labels", [])]
+
+    def _greenery_label_column(self, frame) -> str:
+        """The column naming the greenery each row reads: an element's
+        period when the run has periods, else the row's wave."""
+        return "_gf_period" if "_gf_period" in frame.columns else "wave"
+
+    def _group_exposure_rows(self) -> None:
+        """Elements in the target itself: keep every row as an element and
+        the first row of each id as the entity."""
+        col = self.exposure_id_column
+        spec = self.longitudinal_spec
+        if spec is not None and spec.entity_id_col != "_gf_entity":
+            raise ValueError(
+                "Exposure elements in the target file need one outcome row per "
+                "id (a cross-sectional or year-aware run); give a panel its "
+                "elements as a separate file (exposure_locations)."
+            )
+        if col not in self.target_gdf.columns:
+            raise ValueError(f"exposure_id_column '{col}' is not a target column.")
+        self._exposure_source = self.target_gdf.copy()
+        self.target_gdf = self.target_gdf.drop_duplicates(col).reset_index(drop=True)
+        _log(
+            "INFO",
+            f"Exposure elements in the target: {len(self._exposure_source):,} rows "
+            f"for {len(self.target_gdf):,} entities.",
+        )
+
+    def _exposure_elements(self, ent: "gpd.GeoDataFrame"):
+        """``(owners, geometries, time weights, greenery labels)`` of the
+        exposure elements of the entities in ``ent`` (positions into it), or
+        ``None`` when the run has none. An element's label is its period, else
+        its entity row's wave (``None`` in a cross-sectional run)."""
+        col = self.exposure_id_column
+        if not col:
+            return None
+        src = (
+            gpd.read_file(self.exposure_locations)
+            if self.exposure_locations
+            else self._exposure_source
+        )
+        if src is None:
+            raise ValueError("No exposure elements were loaded.")
+        for need in (
+            col,
+            self.exposure_weight_column,
+            self.exposure_period_column,
+            self.exposure_wave_column,
+            self.exposure_category_column,
+        ):
+            if need and need not in src.columns:
+                raise ValueError(f"The exposure elements have no column '{need}'.")
+        if col not in ent.columns:
+            raise ValueError(f"exposure_id_column '{col}' is not a target column.")
+        if src.crs is None:
+            src = src.set_crs("EPSG:4326")
+        src = src.to_crs(ent.crs)
+        if self.exposure_category_column and self.exposure_categories:
+            cats = src[self.exposure_category_column].astype(str)
+            src = src[cats.isin(self.exposure_categories).to_numpy()]
+        src = src.reset_index(drop=True)
+
+        def key(frame, wave):
+            k = frame[col].astype(str)
+            return k if wave is None else k + "\x1f" + frame[wave].astype(str)
+
+        wave_col = self.exposure_wave_column
+        pairs = pd.DataFrame(
+            {"k": key(src, wave_col).to_numpy(), "e": np.arange(len(src))}
+        ).merge(
+            pd.DataFrame(
+                {
+                    "k": key(ent, "wave" if wave_col else None).to_numpy(),
+                    "o": np.arange(len(ent)),
+                }
+            ),
+            on="k",
+        )
+        elem = pairs["e"].to_numpy()
+        owners = pairs["o"].to_numpy()
+        unmatched = len(src) - int(np.unique(elem).size)
+        if unmatched:
+            _log("WARN", f"{unmatched:,} exposure element(s) match no entity; ignored.")
+        weights = (
+            pd.to_numeric(src[self.exposure_weight_column], errors="coerce")
+            .to_numpy(dtype=np.float64)[elem]
+            if self.exposure_weight_column
+            else np.ones(len(elem))
+        )
+        weights = np.where(np.isfinite(weights), weights, 0.0)
+        own_wave = (
+            ent["wave"].astype(str).to_numpy()[owners]
+            if "wave" in ent.columns
+            else np.full(len(owners), None, dtype=object)
+        )
+        labels = own_wave.astype(object)
+        if self.exposure_period_column:
+            period = src[self.exposure_period_column].to_numpy()[elem]
+            given = pd.notna(period)
+            if given.any() and not self.is_longitudinal:
+                raise ValueError(
+                    "Element periods need a greenery file per period: run in "
+                    "year-aware or longitudinal mode with files labelled by "
+                    "period."
+                )
+            labels[given] = [_period_label(p) for p in period[given]]
+        _log(
+            "INFO",
+            f"Exposure elements: {len(elem):,} for {np.unique(owners).size:,} of "
+            f"{len(ent):,} entities.",
+        )
+        return owners, src.geometry.values[elem], weights, labels
 
     def _longitudinal_extra_cols(self) -> tuple[str, ...]:
         """Extra DataFrame columns carried through every prep path in long mode."""
@@ -2339,11 +2514,7 @@ class MetricFusionEngine:
             ):
                 spec = self.longitudinal_spec
                 assert spec is not None
-                wave_index_of = {w: i for i, w in enumerate(spec.wave_labels)}
-                wave_indices = np.asarray(
-                    [wave_index_of[str(w)] for w in points_gdf["wave"]],
-                    dtype=np.int64,
-                )
+                wave_indices = self._wave_index(points_gdf)
             # Vector targets cache stats per unique cell: resolve each
             # exposure row to its cell id. Other targets key the
             # cache by row index directly. Fold slices carry a pre-built id
@@ -2443,6 +2614,10 @@ class MetricFusionEngine:
         # frame keyed by (entity_id, wave) BEFORE the point/polygon prep
         # path runs — so the existing samplers see one row per (entity, wave)
         # observation and need no other changes.
+        self._exposure_source = None
+        self._extra_greenery_labels = []
+        if self.exposure_id_column and not self.exposure_locations:
+            self._group_exposure_rows()
         if self.is_longitudinal:
             self._materialize_longitudinal_target()
 
@@ -2940,15 +3115,21 @@ class MetricFusionEngine:
             spec = self.longitudinal_spec
             assert spec is not None
             release = provider.release
-            wave_index_of = {w: i for i, w in enumerate(spec.wave_labels)}
-            # Global pixel ids referenced by each wave (via the exposure rows
-            # for a gridded target; the entity's own id otherwise).
-            tg_waves = self.target_gdf["wave"].astype(str).to_numpy()
+            labels = self._greenery_labels()
+            wave_index_of = {w: i for i, w in enumerate(labels)}
+            # Global pixel ids referenced by each greenery label (via the
+            # exposure rows for a gridded target; the entity's own id
+            # otherwise).
+            tg_waves = (
+                self.target_gdf[self._greenery_label_column(self.target_gdf)]
+                .astype(str)
+                .to_numpy()
+            )
             tg_pids = _global_pids(self.target_gdf)
             wave_to_pids = {
                 w: np.unique(tg_pids[tg_waves == w]) for w in np.unique(tg_waves)
             }
-            for w in spec.wave_labels:
+            for w in labels:
                 cfg = cache.unit_key(
                     provider.identity("veg", w),
                     provider.identity("terrain", w),
@@ -3210,15 +3391,34 @@ class MetricFusionEngine:
         )
 
     def _wave_index(self, frame: pd.DataFrame) -> np.ndarray | None:
-        """Per-row wave index of ``frame`` (longitudinal only), else ``None``."""
+        """Per-row index of the greenery each row of ``frame`` reads
+        (longitudinal only), else ``None``: the row's period when the run has
+        periods, else its wave."""
         if not self.is_longitudinal or "wave" not in frame.columns:
             return None
+        index_of = {w: i for i, w in enumerate(self._greenery_labels())}
+        column = self._greenery_label_column(frame)
+        return np.asarray([index_of[str(w)] for w in frame[column]], dtype=np.int64)
+
+    def _set_extra_greenery_labels(self, labels) -> None:
+        """Record the element periods that are not waves, after checking each
+        has a greenery file set."""
         spec = self.longitudinal_spec
         assert spec is not None
-        wave_index_of = {w: i for i, w in enumerate(spec.wave_labels)}
-        return np.asarray(
-            [wave_index_of[str(w)] for w in frame["wave"]], dtype=np.int64
-        )
+        extra = sorted(set(map(str, labels)) - set(spec.wave_labels))
+        sources = getattr(self, "_metric_sources", None)
+        missing = [
+            p
+            for p in extra
+            if sources is None
+            or any(sources.path(c, p) is None for c in longitudinal.GREENERY_CHANNELS)
+        ]
+        if missing:
+            raise ValueError(
+                f"Element periods without greenery files: {missing}. Give each "
+                "period its NDVI and GVI files, labelled by the period."
+            )
+        self._extra_greenery_labels = extra
 
     def _build_pid_translation(self) -> None:
         """Cache the ``_preaggr_id`` → ``_global_pid`` map for lookups.
@@ -4529,14 +4729,27 @@ class MetricFusionEngine:
                 )
             )
 
-        ent_idx, g_row, g_col, weight = exposure.cell_weights(
-            ent.geometry.values,
-            spacing_m,
-            kernel=self.exposure_kernel,
-            radius_m=self.exposure_radius_m,
-            plateau_m=self.exposure_plateau_m,
-            sigma_m=self.exposure_sigma_m,
-        )
+        buffer = {
+            "kernel": self.exposure_kernel,
+            "radius_m": self.exposure_radius_m,
+            "plateau_m": self.exposure_plateau_m,
+            "sigma_m": self.exposure_sigma_m,
+        }
+        elements = self._exposure_elements(ent)
+        row_labels = None
+        if elements is None:
+            ent_idx, g_row, g_col, weight = exposure.cell_weights(
+                ent.geometry.values, spacing_m, **buffer
+            )
+        else:
+            owners, geoms, time_w, labels = elements
+            codes, uniq = pd.factorize(pd.Series(labels, dtype=object))
+            ent_idx, grp, g_row, g_col, weight = exposure.element_cell_weights(
+                geoms, owners, time_w, codes, spacing_m, **buffer
+            )
+            if self.is_longitudinal:
+                row_labels = np.asarray(uniq, dtype=object)[grp].astype(str)
+                self._set_extra_greenery_labels(row_labels)
         if ent_idx.size == 0:
             raise ValueError(
                 "No target geometry touches a CGI cell — check the target geometry."
@@ -4545,8 +4758,8 @@ class MetricFusionEngine:
         if untouched:
             _log(
                 "WARN",
-                f"{untouched} entity(ies) have an empty geometry and no exposure; "
-                "skipped.",
+                f"{untouched} entity(ies) have no exposure (an empty geometry, or "
+                "no exposure element); skipped.",
             )
 
         # One pixel per distinct cell. The global id packs the cell's lattice
@@ -4606,6 +4819,8 @@ class MetricFusionEngine:
         for col in dict.fromkeys(extra):
             if col in ent.columns:
                 entity_gdf[col] = ent[col].to_numpy()[ent_idx]
+        if row_labels is not None:
+            entity_gdf["_gf_period"] = row_labels
 
         # Grid metadata for the composite-map writer (the CGI field raster).
         self._entity_grid_crs = grid_crs
@@ -4638,7 +4853,7 @@ class MetricFusionEngine:
         )
         for col in self.covariate_columns or []:
             fusion_df[col] = entity_gdf[col].values
-        for col in self._longitudinal_extra_cols():
+        for col in (*self._longitudinal_extra_cols(), "_gf_period"):
             if col in entity_gdf.columns:
                 fusion_df[col] = entity_gdf[col].values
         self._carry_negative_controls(fusion_df, entity_gdf)

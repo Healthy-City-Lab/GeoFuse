@@ -256,3 +256,48 @@ def cell_weights(
         cols[starts],
         np.add.reduceat(w, starts).astype(np.float32),
     )
+
+
+def element_cell_weights(
+    geoms,
+    owners,
+    time_weights,
+    groups,
+    cell_size_m: float,
+    **buffer,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``(owner, group, row, col, weight)`` of entities exposed through
+    several weighted elements.
+
+    Each element (a location, a stop, a segment) is exposed to its cells as in
+    :func:`cell_weights` with the ``buffer`` settings; its cell weights are
+    scaled to sum to its time weight, so an element's share of its entity's
+    exposure is its share of the time whatever its shape. ``owners`` gives each
+    element's entity and ``groups`` an integer per element (the greenery
+    period it reads); rows sharing an owner, a group and a cell are summed.
+    Elements with no cell or no positive time weight contribute nothing.
+    """
+    owners = np.asarray(owners, dtype=np.int64)
+    groups = np.asarray(groups, dtype=np.int64)
+    tw = np.asarray(time_weights, dtype=np.float64)
+    elem, rows, cols, w = cell_weights(geoms, cell_size_m, **buffer)
+    totals = np.bincount(elem, weights=w, minlength=len(owners))
+    keep = (totals[elem] > 0) & (tw[elem] > 0)
+    elem, rows, cols = elem[keep], rows[keep], cols[keep]
+    w = w[keep] / totals[elem] * tw[elem]
+    own, grp = owners[elem], groups[elem]
+    if own.size == 0:
+        return own, grp, rows, cols, w
+    order = np.lexsort((cols, rows, grp, own))
+    own, grp, rows, cols, w = own[order], grp[order], rows[order], cols[order], w[order]
+    new = np.r_[
+        True,
+        (np.diff(own) != 0)
+        | (np.diff(grp) != 0)
+        | (np.diff(rows) != 0)
+        | (np.diff(cols) != 0),
+    ]
+    starts = np.flatnonzero(new)
+    return own[starts], grp[starts], rows[starts], cols[starts], np.add.reduceat(
+        w, starts
+    )
