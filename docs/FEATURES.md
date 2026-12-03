@@ -182,7 +182,7 @@ manifest. See [OUTPUTS.md](OUTPUTS.md).
   in the reference level. The log and the results list how many rows each
   covariate was missing and how many rows with an outcome were dropped.
 - **Exposure on the CGI grid.** Every target is exposed to the cells of one
-  regular grid (**CGI grid pixel size (m)**, 50 m by default) that its geometry
+  regular grid (**CGI grid pixel size (m)**, 10 m by default) that its geometry
   touches, whatever its type: a point counts in every cell whose closed square
   holds it (two on an edge, four on a corner), a line once per pass through a
   cell, a polygon once per part in every cell it shares area with. Points and

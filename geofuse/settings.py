@@ -634,7 +634,7 @@ FUSION: dict[str, Setting] = {
     "resume_existing_study": _bool(True, "Reuse a finished study's caches."),
     "clear_preaggregation_cache": _bool(False, "Rebuild the target's cache first."),
     # ── Per-pixel scoring (vector targets) ──────────────────────
-    "cgi_grid_spacing_m": _int(50, 10, 500, "CGI grid pixel size (m).", step=10),
+    "cgi_grid_spacing_m": _int(10, 10, 500, "CGI grid pixel size (m).", step=10),
     "exposure_kernel": _choice(
         "none", EXPOSURE_KERNELS, "Exposure buffer; none = touched cells only."
     ),
