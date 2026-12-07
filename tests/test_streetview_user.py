@@ -4,8 +4,8 @@ The coverage tiles list only Google's own panoramas, so user photospheres are
 found through the Maps JavaScript API's search: its answer is parsed, checked
 against the radius and resolved through the metadata request. A GVI run takes
 them only with ``include_user_panoramas``: a point with no official panorama
-uses one, area sampling adds those its search grid finds, and each sample records
-``pano_source``. Off, runs are unchanged.
+uses one, area sampling adds those its search grid finds, each sample records
+``pano_source``, and the sidecar counts both sources. Off, runs are unchanged.
 """
 
 import asyncio
@@ -26,6 +26,7 @@ from shapely.geometry import Point, box
 from geofuse import gvi
 from geofuse import streetview as sv
 from geofuse.gvi import GVIEngine
+from geofuse.jobs import runners
 
 LAT, LON = 51.0453, -114.0631
 USER = "CIHM0ogKEICAgIDZtestuser1"
@@ -299,6 +300,26 @@ class AreaTests(unittest.TestCase):
         ):
             engine.run_analysis(points, step=gvi.AREA_SEARCH_STEP_M, folder=folder)
         self.assertEqual(seen, [None, USER])
+
+
+class SidecarTests(unittest.TestCase):
+    def test_sources_are_counted_only_when_recorded(self):
+        rows = [
+            {"gvi_veg": 0.1, "pano_date": "2023-09", "pano_source": "user"},
+            {"gvi_veg": 0.2, "pano_date": "2024-05", "pano_source": "official"},
+            {"gvi_veg": 0.3, "pano_date": "2024-05", "pano_source": "official"},
+        ]
+        summary = runners._capture_summary(rows, {})
+        self.assertEqual(summary["pano_sources"], {"official": 2, "user": 1})
+        plain = [{k: v for k, v in r.items() if k != "pano_source"} for r in rows]
+        self.assertNotIn("pano_sources", runners._capture_summary(plain, {}))
+
+    def test_the_setting_is_recorded_only_when_on(self):
+        on = {"include_user_panoramas": True}
+        settings = runners._capture_settings("recent", None, on)
+        self.assertTrue(settings["include_user_panoramas"])
+        settings = runners._capture_settings("recent", None, {})
+        self.assertNotIn("include_user_panoramas", settings)
 
 
 if __name__ == "__main__":

@@ -436,6 +436,11 @@ GVI: dict[str, Setting] = {
         "Write each GVI sample where its panorama was taken (one row per "
         "panorama) instead of at the grid point.",
     ),
+    "include_user_panoramas": _bool(
+        False,
+        "Also sample Google's user-uploaded panoramas (keyless search): at grid "
+        "points with no Street View panorama, and inside the area.",
+    ),
 }
 
 #: GVI settings that size the download pool and the GPU batches.
@@ -448,6 +453,7 @@ GVI_RUN_OPTIONS = (
     "log_points",
     "sample_at_panorama",
     "sampling",
+    "include_user_panoramas",
 )
 
 # ────────────────────────────────────────────────────────────────────

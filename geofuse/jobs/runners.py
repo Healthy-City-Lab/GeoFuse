@@ -165,7 +165,9 @@ def run_gvi(
 
         ctx.progress(status_text="Listing the panoramas in the area...")
         dataset_data["processed"], dataset_data["meta"] = area_sampling_points(
-            dataset_data["raw"], float(run_args.get("buffer") or 0)
+            dataset_data["raw"],
+            float(run_args.get("buffer") or 0),
+            bool(run_args.get("include_user_panoramas")),
         )
         ctx.heartbeat()
     elif dataset_data.get("processed") is None:
@@ -252,6 +254,7 @@ def run_gvi(
         precision=run_args.get("precision"),
         log_points=bool(run_args.get("log_points")),
         sample_at_panorama=bool(run_args.get("sample_at_panorama")),
+        include_user_panoramas=bool(run_args.get("include_user_panoramas")),
     )
 
     if ctx.is_cancelled():
@@ -527,6 +530,8 @@ def _capture_settings(mode: str, target_year, run_args: Mapping) -> dict:
         ),
         "sampling": run_args.get("sampling") or "grid",
     }
+    if run_args.get("include_user_panoramas"):
+        settings["include_user_panoramas"] = True
     if run_args.get("preset"):
         settings["preset"] = str(run_args["preset"])
     return settings
@@ -561,7 +566,8 @@ def _capture_summary(
     ``n_sampled`` is known, from the results. ``capture_years`` /
     ``capture_months`` count the sampled points by the year / month of the
     capture used (``"unknown"`` when it had no date), so each sums to
-    ``n_sampled``.
+    ``n_sampled``; ``pano_sources`` counts them by panorama source when the
+    results record one.
     """
     from collections import Counter
 
@@ -573,12 +579,16 @@ def _capture_summary(
         year, _, month = str(date).partition("-")
         years[year if year.isdigit() else "unknown"] += 1
         months[str(int(month)) if month.isdigit() else "unknown"] += 1
-    return {
+    summary = {
         **dict(capture),
         **(dict(counts) if counts else {"n_sampled": len(sampled)}),
         "capture_years": dict(sorted(years.items())),
         "capture_months": dict(sorted(months.items(), key=_month_order)),
     }
+    if any("pano_source" in r for r in sampled):
+        sources = Counter(r.get("pano_source") or "unknown" for r in sampled)
+        summary["pano_sources"] = {k: sources.get(k, 0) for k in ("official", "user")}
+    return summary
 
 
 def column_years(raw: gpd.GeoDataFrame, date_column: str):
@@ -765,6 +775,7 @@ def run_gvi_column(
             precision=run_args.get("precision"),
             log_points=bool(run_args.get("log_points")),
             sample_at_panorama=bool(run_args.get("sample_at_panorama")),
+            include_user_panoramas=bool(run_args.get("include_user_panoramas")),
         )
         done_points += len(pts)
         if ctx.is_cancelled():
