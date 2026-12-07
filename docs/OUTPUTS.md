@@ -29,7 +29,7 @@ off.
 | Path | Contents |
 | --- | --- |
 | `[name]_gvi.gpkg` | Canonical point layer (`gvi_samples`) in the planar CRS |
-| `[name]_gvi.json` | Sidecar: grid CRS, step, anchor, cluster count, distortion, and the capture rule (`capture_mode`, `target_year`, `max_year_diff`, `month_window`, `month_policy`, `sample_positions`: `grid` or `panorama`, `sampling`: `grid` or `area`, and `include_user_panoramas` when on) with what became of the grid points (`n_grid_points` = `n_sampled` + `n_no_panorama` + `n_no_capture_in_window` + `n_failed`; the window misses also split into `n_no_capture_in_year_window` / `n_no_capture_in_month_window`; a merge of shards sums them) and per-year / per-month counts of the captures used (`capture_years`, `capture_months`, each summing to `n_sampled`; with user panoramas also `pano_sources`: `official` / `user`), and `throughput`: the run's stage counts and rates (`searched`, `cache_hits`, `downloads`, `segmented`, `gpu_batches`, `gpu_busy_share`, `throttle_events`, the per-second rates, `download_concurrency`, `batch_size`, the `precision` the model ran at, whether a `cuda_graph` was used, and the `download_mode`, `package` or `api`); a merge of shards lists each shard's under `throughput.shards` |
+| `[name]_gvi.json` | Sidecar: grid CRS, step, anchor, cluster count, distortion, and the capture rule (`capture_mode`, `target_year`, `max_year_diff`, `month_window`, `month_policy`, `sample_positions`: `grid` or `panorama`, `sampling`: `grid` or `area`, and `include_user_panoramas` / `pano_metadata` when set) with what became of the grid points (`n_grid_points` = `n_sampled` + `n_no_panorama` + `n_no_capture_in_window` + `n_failed`; the window misses also split into `n_no_capture_in_year_window` / `n_no_capture_in_month_window`; a merge of shards sums them) and per-year / per-month counts of the captures used (`capture_years`, `capture_months`, each summing to `n_sampled`; with user panoramas also `pano_sources`: `official` / `user`), and `throughput`: the run's stage counts and rates (`searched`, `cache_hits`, `downloads`, `segmented`, `gpu_batches`, `gpu_busy_share`, `throttle_events`, the per-second rates, `download_concurrency`, `batch_size`, the `precision` the model ran at, whether a `cuda_graph` was used, and the `download_mode`, `package` or `api`); a merge of shards lists each shard's under `throughput.shards` |
 | `[name]_gvi_tiles/` | One dense GeoTIFF per cluster, band 1 vegetation, band 2 terrain, plus an index |
 | `[name]_gvi.geojson` | The same points in EPSG:4326 for web maps |
 | `[name]_temporal_gvi/` | Per-year mode: one full output set per year |
@@ -45,6 +45,9 @@ Fields in `gvi_samples`:
 | `pano_id`, `pano_date` | Source panorama and its capture date (`YYYY-MM`) |
 | `lat`, `lon` | The grid point that found the panorama (WGS84) |
 | `pano_lat`, `pano_lon` | Where the panorama was taken (WGS84) |
+| `pano_heading`, `pano_tilt`, `pano_roll` | With `pano_metadata` only: the image's orientation in degrees, as Google gives it (tilt 90 = level) |
+| `pano_elevation_1`, `pano_elevation_2` | With `pano_metadata` `elevation` only: Google's two elevation-like values (metres, meaning unverified) |
+| `pano_country` | With `pano_metadata` `country` only: the country code Google gives |
 | `pano_source` | With **Include User Panoramas** only: `official` (Street View) or `user` (a user-uploaded panorama) |
 | `pano_position` | `panorama` (the capture's own position) or `listing` (a historical capture placed at the panorama whose metadata listed it; a run with `sample_at_panorama` looks its own position up) |
 | `row`, `col` | Position on the shared anchored grid |

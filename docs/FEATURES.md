@@ -53,6 +53,12 @@ tiles, GeoJSON, and the raw panoramas and segmentation masks.
   through the keyless search Google Maps' web pages use, in either download
   mode, and fetched at the same width as Street View images. Each sample
   records its source.
+- **Panorama metadata** per run (`pano_metadata`, none by default): the
+  heading, tilt and roll of the image, Google's two elevation values and the
+  country code, as Google gives them, for the capture each sample used.
+  `capture_position` places a historical capture at its own position, which
+  the metadata already holds, so saving at panorama positions needs no extra
+  request per capture.
 - Can target a historical capture year rather than the latest imagery, with an
   optional maximum year gap. The capture date lands in a `pano_date` column, so
   year-matched runs are usable for longitudinal analysis. A specific-year run

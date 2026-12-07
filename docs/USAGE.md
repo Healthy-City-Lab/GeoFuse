@@ -592,6 +592,15 @@ panorama there, and area sampling adds those found by a search every 50 m over
 the area. The samples get a `pano_source` column (`official` / `user`) and the
 sidecar counts both. Off, runs are unchanged.
 
+`pano_metadata` (`--pano-metadata heading tilt ...`, or a list in a run file;
+presets leave it out like the other run options) records panorama metadata of the
+capture each sample used: `heading`, `tilt`, `roll` (degrees; tilt 90 is
+level), `elevation` (Google's two values, meaning unverified) and `country`.
+`capture_position` takes a historical capture's own position from the same
+answer instead of the listing panorama's, so `sample_at_panorama` costs no
+extra request. None chosen (the default) writes today's columns. The setting
+has no widget in the GVI tab.
+
 Per-job logs are written in full to `logs/jobs/<job_id>.log`; the in-app view
 keeps only the last 100 lines.
 
