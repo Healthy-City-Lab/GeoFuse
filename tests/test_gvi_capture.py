@@ -380,6 +380,23 @@ class RunnerOutputTests(unittest.TestCase):
         self.assertNotIn(CAPTURE_STATUS_KEY, gpkg.columns)
 
 
+class RunOptionWidgetTests(unittest.TestCase):
+    def test_every_run_option_has_a_widget(self):
+        """Each GVI run option is set from a ``gvi_<name>`` widget in the tab,
+        so nothing a job takes is reachable only from the command line."""
+        import re
+
+        from tabs import gvi as gvi_tab
+
+        from geofuse.settings import GVI_RUN_OPTIONS
+
+        with open(gvi_tab.__file__, encoding="utf-8") as fh:
+            keys = set(re.findall(r'key="(gvi_\w+)"', fh.read()))
+        keys |= {f"gvi_{name}" for name in gvi_tab._GVI_THROUGHPUT_WIDGETS}
+        missing = [n for n in GVI_RUN_OPTIONS if f"gvi_{n}" not in keys]
+        self.assertEqual(missing, [])
+
+
 class CaptureConfigWidgetTests(unittest.TestCase):
     APP = textwrap.dedent(
         """

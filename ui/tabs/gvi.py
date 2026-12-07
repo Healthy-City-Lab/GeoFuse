@@ -292,6 +292,14 @@ def _capture_args(p: dict) -> dict:
 
 
 _GVI_SAMPLING_LABELS = {"grid": "Grid points", "area": "Every panorama in the area"}
+_GVI_PANO_METADATA_LABELS = {
+    "heading": "Heading",
+    "tilt": "Tilt",
+    "roll": "Roll",
+    "elevation": "Elevation",
+    "country": "Country",
+    "capture_position": "Capture's own position",
+}
 _GVI_DOWNLOAD_LABELS = {"package": "Package (Scraper)", "api": "API (Street View)"}
 # Preset setting -> session-state key of the widget that holds it.
 _GVI_PRESET_KEYS = {
@@ -1073,6 +1081,19 @@ def _render_gvi_settings_map() -> None:
                     "sample records its source."
                 ),
             )
+            st.multiselect(
+                "Panorama Metadata",
+                list(_GVI_SETTINGS["pano_metadata"].choices),
+                format_func=_GVI_PANO_METADATA_LABELS.get,
+                key="gvi_pano_metadata",
+                help=(
+                    "Extra columns for each sample, as Google gives them for the "
+                    "capture used: the image's heading, tilt (90 = level) and "
+                    "roll in degrees, two elevation values and the country code. "
+                    "Capture's own position places a historical capture where "
+                    "it was taken, with no extra request."
+                ),
+            )
             st.checkbox(
                 "Save Raw Images & Masks",
                 key="gvi_save_debug",
@@ -1106,6 +1127,15 @@ def _render_gvi_settings_map() -> None:
                         "FP16 runs the model about twice as fast and changes the "
                         "class of about 3 pixels in 10,000. FP32 repeats the masks "
                         "of runs made before FP16 became the default."
+                    ),
+                )
+                st.checkbox(
+                    "Log Every Point",
+                    key="gvi_log_points",
+                    help=(
+                        "Write a log line for every point searched and every "
+                        "panorama downloaded or segmented (debugging; large runs "
+                        "make large logs)."
                     ),
                 )
     with fc_gvi_r:
