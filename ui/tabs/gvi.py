@@ -282,6 +282,9 @@ def _capture_args(p: dict) -> dict:
         p.get("sample_at_panorama", _GVI_DEFAULTS["sample_at_panorama"])
     )
     args["sampling"] = str(p.get("sampling") or _GVI_DEFAULTS["sampling"])
+    args["include_user_panoramas"] = bool(
+        p.get("include_user_panoramas", _GVI_DEFAULTS["include_user_panoramas"])
+    )
     if p.get("preset"):
         args["preset"] = p["preset"]
     return args
@@ -1056,6 +1059,17 @@ def _render_gvi_settings_map() -> None:
                     "panorama, instead of at the grid point that found it. "
                     "Historical captures cost one more request each for their "
                     "position. GeoTIFF tiles are not written."
+                ),
+            )
+            st.checkbox(
+                "Include User Panoramas",
+                key="gvi_include_user_panoramas",
+                help=(
+                    "Also sample the 360° photos people upload to Google Maps, "
+                    "often the only imagery in parks and on trails: a grid point "
+                    "with no Street View panorama takes one nearby, and area "
+                    "sampling adds those found on a 50 m search grid. Each "
+                    "sample records its source."
                 ),
             )
             st.checkbox(
