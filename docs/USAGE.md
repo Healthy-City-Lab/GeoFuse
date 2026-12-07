@@ -585,6 +585,13 @@ that found it, one row per panorama. A historical capture's position costs one
 more request; without the option it takes the position of the panorama that
 listed it.
 
+`include_user_panoramas` (**Include User Panoramas**,
+`--include-user-panoramas`) also samples Google's user-uploaded panoramas: a
+grid point with no Street View panorama within the search radius takes a user
+panorama there, and area sampling adds those found by a search every 50 m over
+the area. The samples get a `pano_source` column (`official` / `user`) and the
+sidecar counts both. Off, runs are unchanged.
+
 Per-job logs are written in full to `logs/jobs/<job_id>.log`; the in-app view
 keeps only the last 100 lines.
 

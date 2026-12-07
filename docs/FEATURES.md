@@ -44,6 +44,15 @@ tiles, GeoJSON, and the raw panoramas and segmentation masks.
   point only when that capture is within the year limit. Both skip indoor
   imagery and user photospheres. A key Google refuses stops the run with
   Google's reason.
+- **Include User Panoramas** (off by default) also samples the 360° photos
+  people upload to Google Maps, often the only imagery in parks and on
+  trails. A grid point with no Street View panorama takes a user panorama
+  within the search radius; area sampling adds the user panoramas a search
+  every 50 m across the area finds (one per search, so dense clusters are
+  thinned). Google's coverage listing does not hold them, so they are found
+  through the keyless search Google Maps' web pages use, in either download
+  mode, and fetched at the same width as Street View images. Each sample
+  records its source.
 - Can target a historical capture year rather than the latest imagery, with an
   optional maximum year gap. The capture date lands in a `pano_date` column, so
   year-matched runs are usable for longitudinal analysis. A specific-year run
