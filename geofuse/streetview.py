@@ -18,6 +18,10 @@ Public surface
     The nearest panorama within a radius (from Google's coverage tiles, then
     its metadata), as a :class:`StreetViewPanorama` or ``None``.
 
+``find_user_panorama_async`` / ``list_user_panoramas_async``
+    A user photosphere within a radius, through the search the Maps
+    JavaScript API makes; the coverage tiles do not list them.
+
 ``get_panorama_async``
     Download tiles in parallel and return a stitched PIL image.
 
@@ -369,7 +373,8 @@ _PHOTOMETA_HEADERS = {
     ),
 }
 _EARTH_RADIUS_M = 6_371_000.0
-#: Image types in a coverage tile: Google's own panoramas and user photospheres.
+#: Image types: Google's own panoramas and user photospheres (the coverage
+#: tiles list only the first).
 _OFFICIAL, _THIRD_PARTY = 2, 10
 
 # Tiles fetched by this process: ``(x, y) -> [(type, id, lat, lon), ...]``.
@@ -440,13 +445,11 @@ def _nearest(
     lat: float,
     lon: float,
     radius: float,
-    search_third_party: bool,
 ) -> str | None:
-    wanted = _THIRD_PARTY if search_third_party else _OFFICIAL
     best, best_d = None, radius
     for tile in tiles:
         for kind, panoid, plat, plon in tile:
-            if kind != wanted:
+            if kind != _OFFICIAL:
                 continue
             d = _distance_m(lat, lon, plat, plon)
             if d <= best_d:
@@ -606,6 +609,8 @@ async def find_panorama_async(
     search_third_party: bool = False,
 ) -> StreetViewPanorama | None:
     """The nearest Street View panorama within ``radius`` metres, or ``None``.
+    ``search_third_party`` looks for a user panorama instead
+    (:func:`find_user_panorama_async`).
 
     Concurrent searches share each coverage tile request. Raises
     :class:`RateLimitedError` when Google throttles, so a caller can back off
@@ -614,11 +619,13 @@ async def find_panorama_async(
     and :class:`ServiceRetired` when its data is no longer in the expected
     form.
     """
+    if search_third_party:
+        return await find_user_panorama_async(lat, lon, session, radius, locale)
     tiles = [
         await _coverage_tile_async(session, xy)
         for xy in _tiles_around(lat, lon, radius)
     ]
-    panoid = _nearest(tiles, lat, lon, radius, search_third_party)
+    panoid = _nearest(tiles, lat, lon, radius)
     if panoid is None:
         return None
     return _parse_metadata(await _get_text(session, _metadata_url(panoid, locale)))
@@ -653,14 +660,9 @@ async def list_panoramas_async(
     async def one(xy):
         nonlocal done
         async with gate:
-            for attempt in range(retries):
-                try:
-                    panos = await _coverage_tile_async(session, xy)
-                    break
-                except RateLimitedError:
-                    if attempt == retries - 1:
-                        raise
-                    await asyncio.sleep(2.0 * (attempt + 1))
+            panos = await _retry_throttled(
+                lambda: _coverage_tile_async(session, xy), retries
+            )
         for kind, panoid, lat, lon in panos:
             if kind == _OFFICIAL:
                 found.setdefault(panoid, (lat, lon))
@@ -678,6 +680,131 @@ async def panorama_by_id_async(
     """One panorama's metadata by id: its own position, date and captures.
     Raises as :func:`find_panorama_async` does."""
     return _parse_metadata(await _get_text(session, _metadata_url(panoid, locale)))
+
+
+async def _retry_throttled(call, retries: int):
+    """``await call()``, retried with growing pauses while it is throttled."""
+    for attempt in range(retries):
+        try:
+            return await call()
+        except RateLimitedError:
+            if attempt == retries - 1:
+                raise
+            await asyncio.sleep(2.0 * (attempt + 1))
+
+
+# ── Keyless search for user panoramas ───────────────────────────────
+#
+# The coverage tiles list only Google's own panoramas, so user photospheres
+# are found through the search the Maps JavaScript API makes. It answers one
+# panorama of the asked type within the radius, not always the nearest, and
+# at large radii one beyond it, so the distance is checked here.
+
+_SEARCH_URL = (
+    "https://maps.googleapis.com/$rpc/"
+    "google.internal.maps.mapsjs.v1.MapsJsInternalService/SingleImageSearch"
+)
+_SEARCH_HEADERS = {
+    "Content-Type": "application/json+protobuf",
+    "x-user-agent": "grpc-web-javascript/0.1",
+    "User-Agent": _PHOTOMETA_HEADERS["User-Agent"],
+}
+#: Search answer statuses: a panorama found, no panorama within the radius.
+_SEARCH_FOUND, _SEARCH_NONE = 0, 5
+
+
+def _search_body(lat: float, lon: float, radius: float, kind: int) -> str:
+    options = [[None] * 10 + [[None, None]], *[None] * 7, [1], None]
+    request = [
+        ["apiv3"],
+        [[None, None, float(lat), float(lon)], float(radius)],
+        [*options, [[[kind, True, 2]]]],
+        [[2, 6]],
+    ]
+    return json.dumps(request)
+
+
+def _parse_search(text: str) -> tuple[str, float, float] | None:
+    """``(panorama id, lat, lon)`` of the panorama a search answered, or
+    ``None`` when there is none within the radius."""
+    if not text.lstrip().startswith("["):
+        raise UnexpectedAnswer("panorama search", text)
+    try:
+        answer = json.loads(text)
+        status = answer[0][0]
+    except (json.JSONDecodeError, IndexError, TypeError):
+        raise ServiceRetired("the panorama search changed its answer") from None
+    if status == _SEARCH_NONE:
+        return None
+    try:
+        if status != _SEARCH_FOUND:
+            raise ValueError(status)
+        position = answer[1][5][0][1][0]
+        return str(answer[1][1][1]), float(position[2]), float(position[3])
+    except (IndexError, TypeError, ValueError):
+        message = f"the panorama search changed its answer (status {status!r})"
+        raise ServiceRetired(message) from None
+
+
+async def _search_user_async(
+    lat: float, lon: float, session: aiohttp.ClientSession, radius: float
+) -> tuple[str, float, float] | None:
+    """``(id, lat, lon)`` of a user panorama within ``radius`` metres."""
+    body = _search_body(lat, lon, radius, _THIRD_PARTY)
+    async with session.post(_SEARCH_URL, data=body, headers=_SEARCH_HEADERS) as resp:
+        if resp.status in _RATE_LIMIT_STATUSES:
+            raise RateLimitedError(resp.status, _SEARCH_URL)
+        text = await resp.text()
+    hit = _parse_search(text)
+    if hit is None or _distance_m(lat, lon, hit[1], hit[2]) > radius:
+        return None
+    return hit
+
+
+async def find_user_panorama_async(
+    lat: float,
+    lon: float,
+    session: aiohttp.ClientSession,
+    radius: float = 50.0,
+    locale: str = "en",
+) -> StreetViewPanorama | None:
+    """A user panorama within ``radius`` metres (not always the nearest), or
+    ``None``. Raises as :func:`find_panorama_async` does."""
+    hit = await _search_user_async(lat, lon, session, radius)
+    return None if hit is None else await panorama_by_id_async(hit[0], session, locale)
+
+
+async def list_user_panoramas_async(
+    points: list[tuple[float, float]],
+    session: aiohttp.ClientSession,
+    radius: float,
+    *,
+    concurrency: int = 8,
+    retries: int = 6,
+    progress=None,
+) -> dict[str, tuple[float, float]]:
+    """``{panorama id: (lat, lon)}`` of the user panoramas searches at
+    ``points`` (lat, lon) find within ``radius`` metres; each search finds at
+    most one. Throttled searches are retried as in
+    :func:`list_panoramas_async`; a changed answer propagates."""
+    gate = asyncio.Semaphore(concurrency)
+    found: dict[str, tuple[float, float]] = {}
+    done = 0
+
+    async def one(lat, lon):
+        nonlocal done
+        async with gate:
+            hit = await _retry_throttled(
+                lambda: _search_user_async(lat, lon, session, radius), retries
+            )
+        if hit is not None:
+            found.setdefault(hit[0], (hit[1], hit[2]))
+        done += 1
+        if progress is not None:
+            progress(done, len(points))
+
+    await asyncio.gather(*(one(lat, lon) for lat, lon in points))
+    return found
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -751,10 +878,14 @@ async def get_panorama_async(
     session: aiohttp.ClientSession,
     zoom: int = 5,
 ) -> Image.Image:
-    """Every tile of ``pano`` at ``zoom``, fetched in parallel and stitched."""
+    """Every tile of ``pano`` at ``zoom``, fetched in parallel and stitched.
+    A user panorama comes as one image as wide as an official one at ``zoom``
+    (512 px at zoom 0, doubling per level), at most its full size."""
     if pano.is_third_party:
-        size = pano.image_sizes[_validate_zoom(pano, zoom)]
-        url = _THIRD_PARTY_URL.format(w=size.x, h=size.y, panoid=pano.id)
+        full = pano.image_sizes[-1]
+        width = min(512 << max(int(zoom), 0), full.x)
+        height = max(round(width * full.y / full.x), 1)
+        url = _THIRD_PARTY_URL.format(w=width, h=height, panoid=pano.id)
         async with session.get(url, headers=_TILE_HEADERS) as resp:
             if resp.status in _RATE_LIMIT_STATUSES:
                 raise RateLimitedError(resp.status, url)

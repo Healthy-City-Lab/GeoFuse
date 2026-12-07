@@ -1,8 +1,8 @@
 """Finding the panorama nearest a point without an API key (``streetview``).
 
 The search reads Google's coverage tiles (every panorama in a map tile) and
-asks for the nearest one's metadata: the nearest panorama of the wanted type
-within the radius is chosen, tiles around the circle's edge are read too,
+asks for the nearest one's metadata: the nearest official panorama within
+the radius is chosen, tiles around the circle's edge are read too,
 concurrent searches share each tile request, an unknown id reads as no
 panorama, and an answer in an unexpected form raises ``ServiceRetired`` so
 a GVI run stops with the reason instead of finishing empty.
@@ -90,12 +90,8 @@ class _Case(unittest.TestCase):
         sv._TILES.clear()
         self.addCleanup(sv._TILES.clear)
 
-    def find(self, session, *, lat=LAT, lon=LON, radius=50.0, third_party=False):
-        return asyncio.run(
-            sv.find_panorama_async(
-                lat, lon, session, radius=radius, search_third_party=third_party
-            )
-        )
+    def find(self, session, *, lat=LAT, lon=LON, radius=50.0):
+        return asyncio.run(sv.find_panorama_async(lat, lon, session, radius=radius))
 
 
 class SearchTests(_Case):
@@ -110,7 +106,6 @@ class SearchTests(_Case):
         pano = self.find(session)
         self.assertEqual((pano.id, pano.date), ("near", (2024, 6)))
         self.assertEqual(pano.image_sizes[-1], sv.Size(16384, 8192))
-        self.assertEqual(self.find(session, third_party=True).id, "sphere")
         self.assertIsNone(self.find(session, radius=5.0))
 
     def test_nothing_near_or_an_unknown_id_is_no_panorama(self):

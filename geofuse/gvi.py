@@ -148,9 +148,14 @@ def _progress_summary(stats: dict, done: int, elapsed: float, throttled: int) ->
 #: Grid step an area run searches with: each sampling point sits on its
 #: panorama, so a search of half a metre finds exactly that one.
 AREA_SEARCH_STEP_M = 0.7
+#: Spacing of the searches for user panoramas in an area: each search finds at
+#: most one within the half-diagonal of its cell, so denser ones are missed.
+USER_SEARCH_STEP_M = 50.0
 
 
-def area_sampling_points(raw: gpd.GeoDataFrame, buffer_m: float = 0.0):
+def area_sampling_points(
+    raw: gpd.GeoDataFrame, buffer_m: float = 0.0, include_user_panoramas=False
+):
     """Every official panorama inside a study area, as sampling points.
 
     The area is the union of ``raw`` (grown by ``buffer_m`` metres); every
@@ -158,8 +163,12 @@ def area_sampling_points(raw: gpd.GeoDataFrame, buffer_m: float = 0.0):
     and each panorama inside it becomes a point at its own position. Returns
     ``(points in EPSG:4326, metadata)``: ``row`` 0, ``col`` the point's
     number, ``cluster_id`` 0, and the planar CRS the outputs are written in.
-    Raises ``RuntimeError`` naming the fix when the keyless listing answers in
-    a form the parser does not know.
+    ``include_user_panoramas`` adds the user panoramas that searches on a
+    :data:`USER_SEARCH_STEP_M` grid find inside the area, with a ``pano_id``
+    column naming them (``None`` on the official ones), since a search at a
+    user panorama's position does not return it reliably. Raises
+    ``RuntimeError`` naming the fix when the keyless listing answers in a form
+    the parser does not know.
     """
     import shapely
 
@@ -186,35 +195,50 @@ def area_sampling_points(raw: gpd.GeoDataFrame, buffer_m: float = 0.0):
     )
     _log("INFO", f"Area sampling: listing {len(tiles):,} coverage tiles...")
 
+    searches = []
+    if include_user_panoramas:
+        searches = _user_search_points(planar.geometry.union_all(), buffer_m, grid_crs)
+        _log("INFO", f"Area sampling: {len(searches):,} user panorama searches...")
+    radius = search_radius_m(USER_SEARCH_STEP_M)
+
     async def listing():
         async with aiohttp.ClientSession() as session:
-            return await gsv.list_panoramas_async(tiles, session)
+            official = await gsv.list_panoramas_async(tiles, session)
+            if not searches:
+                return official, {}
+            user = await gsv.list_user_panoramas_async(searches, session, radius)
+            return official, user
 
     try:
-        found = asyncio.run(listing())
+        found, user = asyncio.run(listing())
     except (gsv.UnexpectedAnswer, gsv.ServiceRetired) as exc:
         raise RuntimeError(
             "The keyless Street View coverage listing answered in a form geofuse "
             f"does not read ({exc}); area sampling needs a fix in "
             "geofuse.streetview before it can run."
         ) from exc
-    ids = list(found)
-    lat = np.array([found[i][0] for i in ids])
-    lon = np.array([found[i][1] for i in ids])
+    listed = len(found)
+    ids = list(found) + [i for i in user if i not in found]
+    position = {**user, **found}
+    lat = np.array([position[i][0] for i in ids])
+    lon = np.array([position[i][1] for i in ids])
     inside = shapely.contains_xy(polygon, lon, lat) if ids else np.zeros(0, bool)
+    columns = {"row": 0, "col": np.arange(int(inside.sum())), "cluster_id": 0}
+    if include_user_panoramas:
+        named = [None] * listed + ids[listed:]
+        columns["pano_id"] = [p for p, keep in zip(named, inside) if keep]
     points = gpd.GeoDataFrame(
-        {
-            "row": 0,
-            "col": np.arange(int(inside.sum())),
-            "cluster_id": 0,
-        },
+        columns,
         geometry=gpd.points_from_xy(lon[inside], lat[inside]),
         crs="EPSG:4326",
     )
+    extra = ""
+    if include_user_panoramas:
+        extra = f"; {int(inside[listed:].sum()):,} user panoramas"
     _log(
         "INFO",
         f"Area sampling: {len(points):,} panoramas inside the area "
-        f"({len(ids):,} listed in its tiles).",
+        f"({listed:,} listed in its tiles{extra}).",
     )
     meta = {
         "grid_crs_wkt": grid_crs.to_wkt(),
@@ -225,6 +249,25 @@ def area_sampling_points(raw: gpd.GeoDataFrame, buffer_m: float = 0.0):
         "choice_name": name,
     }
     return points, meta
+
+
+def _user_search_points(area, buffer_m: float, grid_crs) -> list[tuple[float, float]]:
+    """``(lat, lon)`` of the cell centres of a :data:`USER_SEARCH_STEP_M` grid
+    whose searches can reach ``area`` (planar, in ``grid_crs``) grown by
+    ``buffer_m`` metres."""
+    import shapely
+
+    step = USER_SEARCH_STEP_M
+    reach = area.buffer(float(buffer_m) + search_radius_m(step))
+    x0, y0, x1, y1 = reach.bounds
+    xs, ys = np.meshgrid(
+        np.arange(x0 + step / 2, x1, step), np.arange(y0 + step / 2, y1, step)
+    )
+    xs, ys = xs.ravel(), ys.ravel()
+    keep = shapely.contains_xy(reach, xs, ys)
+    centres = gpd.GeoSeries(gpd.points_from_xy(xs[keep], ys[keep]), crs=grid_crs)
+    centres = centres.to_crs("EPSG:4326")
+    return list(zip(centres.y.tolist(), centres.x.tolist()))
 
 
 def search_radius_m(step_m: float) -> float:
@@ -406,6 +449,7 @@ class GVIEngine:
     api_key: str | None = None
     log_points: bool = False
     sample_at_panorama: bool = False
+    include_user_panoramas: bool = False
     # Set from the grid step by each run (``run_analysis``).
     search_radius_m: float = search_radius_m(75)
 
@@ -481,19 +525,29 @@ class GVIEngine:
         if self.log_points:
             _log("DEBUG", msg)
 
-    def _find(self, lat: float, lon: float, session: aiohttp.ClientSession):
-        """The search request for this engine's download mode."""
+    async def _find(
+        self, lat: float, lon: float, session: aiohttp.ClientSession, pano_id=None
+    ):
+        """The panorama a point uses: ``pano_id``'s when the point names one,
+        else the search of this engine's download mode, then a user panorama
+        when there is no official one and ``include_user_panoramas``."""
+        if pano_id is not None:
+            return await gsv.panorama_by_id_async(pano_id, session)
+        radius = self.search_radius_m
         if self.download_mode == "api":
-            return gsv.find_panorama_api_async(
-                lat, lon, session, self.api_key, radius=self.search_radius_m
+            pano = await gsv.find_panorama_api_async(
+                lat, lon, session, self.api_key, radius=radius
             )
-        return gsv.find_panorama_async(
-            lat, lon, session, radius=self.search_radius_m
-        )
+        else:
+            pano = await gsv.find_panorama_async(lat, lon, session, radius=radius)
+        if pano is None and self.include_user_panoramas:
+            pano = await gsv.find_user_panorama_async(lat, lon, session, radius)
+        return pano
 
     def _fetch(self, pano, session: aiohttp.ClientSession):
-        """The download request for this engine's download mode."""
-        if self.download_mode == "api":
+        """The download request for this engine's download mode; user
+        panoramas always come from the keyless image service."""
+        if self.download_mode == "api" and not pano.is_third_party:
             return gsv.get_panorama_api_async(
                 pano, session, self.api_key, zoom=_DOWNLOAD_ZOOM
             )
@@ -578,7 +632,9 @@ class GVIEngine:
                 if throttle is not None:
                     await throttle.before_request()
                 try:
-                    pano = await self._find(search_lat, search_lon, session)
+                    pano = await self._find(
+                        search_lat, search_lon, session, pt.get("pano_id")
+                    )
                     if throttle is not None:
                         await throttle.record_success()
                     break
@@ -1083,6 +1139,9 @@ class GVIEngine:
                     result["pano_lon"],
                     result["pano_position"],
                 ) = position or (None, None, None)
+                if self.include_user_panoramas:
+                    user = gsv.is_third_party_panoid(result["pano_id"])
+                    result["pano_source"] = "user" if user else "official"
                 result_callback(result)
             async with completed_lock:
                 completed += 1
@@ -1363,6 +1422,7 @@ class GVIEngine:
         precision=None,
         log_points=False,
         sample_at_panorama=False,
+        include_user_panoramas=False,
     ):
         """Segment the panorama nearest each point and record its GVI.
 
@@ -1389,9 +1449,15 @@ class GVIEngine:
         listed this historical capture). With ``sample_at_panorama`` a
         historical capture's own position is looked up, one more request per
         capture.
+
+        ``include_user_panoramas`` lets a point with no official panorama
+        within the radius take a user panorama, and records ``pano_source``
+        (``official`` / ``user``) with every result. A point with a
+        ``pano_id`` column value uses that panorama without a search.
         """
         self.last_run_stats = None
         self.sample_at_panorama = bool(sample_at_panorama)
+        self.include_user_panoramas = bool(include_user_panoramas)
         self._pano_positions: dict = {}
         self.log_points = bool(log_points)
         self.search_radius_m = search_radius_m(step)
@@ -1445,7 +1511,9 @@ class GVIEngine:
         points = []
         has_indices = "row" in gdf.columns and "col" in gdf.columns
         has_cluster = "cluster_id" in gdf.columns
+        has_pano = "pano_id" in gdf.columns
         for idx, row in gdf.iterrows():
+            pano_id = row["pano_id"] if has_pano else None
             points.append(
                 {
                     "orig_index": idx,
@@ -1455,6 +1523,7 @@ class GVIEngine:
                     "cluster_id": int(row["cluster_id"]) if has_cluster else 0,
                     "lat": row.geometry.y,
                     "lon": row.geometry.x,
+                    "pano_id": pano_id if isinstance(pano_id, str) else None,
                 }
             )
 
