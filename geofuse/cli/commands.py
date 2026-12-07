@@ -92,7 +92,7 @@ def _add_setting_flags(
             if s.kind == "bool":
                 kw["action"] = argparse.BooleanOptionalAction
             elif s.kind == "multichoice":
-                kw.update(nargs="+", choices=list(s.choices), metavar="STAT")
+                kw.update(nargs="+", choices=list(s.choices), metavar="NAME")
             elif s.kind == "chains":
                 kw.update(nargs="+", metavar="'NAME: OP, OP'")
             elif s.kind == "intlist":
