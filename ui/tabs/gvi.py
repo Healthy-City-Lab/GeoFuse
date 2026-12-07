@@ -285,6 +285,7 @@ def _capture_args(p: dict) -> dict:
     args["include_user_panoramas"] = bool(
         p.get("include_user_panoramas", _GVI_DEFAULTS["include_user_panoramas"])
     )
+    args["pano_metadata"] = list(p.get("pano_metadata") or [])
     if p.get("preset"):
         args["preset"] = p["preset"]
     return args

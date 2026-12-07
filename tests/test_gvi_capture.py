@@ -450,6 +450,7 @@ class RestartReplayTests(unittest.TestCase):
             "sample_at_panorama": False,
             "sampling": "grid",
             "include_user_panoramas": False,
+            "pano_metadata": [],
         }
         self.assertEqual(
             gvi_tab._capture_args(p),
