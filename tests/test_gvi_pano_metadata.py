@@ -24,6 +24,7 @@ from shapely.geometry import Point
 from geofuse import gvi
 from geofuse import streetview as sv
 from geofuse.gvi import GVIEngine
+from geofuse.jobs import runners
 
 LAT, LON = 51.0408, -114.0751
 OLD_LAT, OLD_LON = 51.0409, -114.0752
@@ -145,6 +146,15 @@ class EngineTests(unittest.TestCase):
         self.assertEqual((pid, position, fields), ("old", (LAT, LON, "listing"), None))
         _, _, _, requests = self.resolve(())
         self.assertEqual(requests, 1)
+
+
+class SidecarTests(unittest.TestCase):
+    def test_the_chosen_fields_are_listed(self):
+        args = {"pano_metadata": ["heading", "country"]}
+        settings = runners._capture_settings("recent", None, args)
+        self.assertEqual(settings["pano_metadata"], ["heading", "country"])
+        settings = runners._capture_settings("recent", None, {})
+        self.assertNotIn("pano_metadata", settings)
 
 
 if __name__ == "__main__":

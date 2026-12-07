@@ -19,6 +19,9 @@ from typing import Any
 
 from .ndvi_chains import ChainError, check_chains
 
+#: Panorama metadata a GVI run can record with each sample (``pano_metadata``).
+PANO_METADATA = ("heading", "tilt", "roll", "elevation", "country", "capture_position")
+
 
 class SettingError(ValueError):
     """A value a setting does not accept, with the setting named."""
@@ -441,6 +444,14 @@ GVI: dict[str, Setting] = {
         "Also sample Google's user-uploaded panoramas (keyless search): at grid "
         "points with no Street View panorama, and inside the area.",
     ),
+    "pano_metadata": Setting(
+        "multichoice",
+        [],
+        PANO_METADATA,
+        help="Panorama metadata recorded with each sample: heading, tilt, roll, "
+        "elevation, country; capture_position places a historical capture at "
+        "its own position.",
+    ),
 }
 
 #: GVI settings that size the download pool and the GPU batches.
@@ -454,6 +465,7 @@ GVI_RUN_OPTIONS = (
     "sample_at_panorama",
     "sampling",
     "include_user_panoramas",
+    "pano_metadata",
 )
 
 # ────────────────────────────────────────────────────────────────────

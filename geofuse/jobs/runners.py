@@ -255,6 +255,7 @@ def run_gvi(
         log_points=bool(run_args.get("log_points")),
         sample_at_panorama=bool(run_args.get("sample_at_panorama")),
         include_user_panoramas=bool(run_args.get("include_user_panoramas")),
+        pano_metadata=run_args.get("pano_metadata"),
     )
 
     if ctx.is_cancelled():
@@ -532,6 +533,8 @@ def _capture_settings(mode: str, target_year, run_args: Mapping) -> dict:
     }
     if run_args.get("include_user_panoramas"):
         settings["include_user_panoramas"] = True
+    if run_args.get("pano_metadata"):
+        settings["pano_metadata"] = list(run_args["pano_metadata"])
     if run_args.get("preset"):
         settings["preset"] = str(run_args["preset"])
     return settings
@@ -776,6 +779,7 @@ def run_gvi_column(
             log_points=bool(run_args.get("log_points")),
             sample_at_panorama=bool(run_args.get("sample_at_panorama")),
             include_user_panoramas=bool(run_args.get("include_user_panoramas")),
+            pano_metadata=run_args.get("pano_metadata"),
         )
         done_points += len(pts)
         if ctx.is_cancelled():
