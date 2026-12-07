@@ -121,11 +121,20 @@ class PanoCapture:
     Google Street View re-photographs the same spot over the years; each
     pass is a distinct panorama with its own id and ``(year, month)``.
     ``year`` / ``month`` are ``None`` only when the date could not be parsed.
+    The pose fields are the capture's own, as the metadata answer gives them
+    (:func:`_pose`); ``None`` when it does not.
     """
 
     id: str
     year: int | None
     month: int | None
+    lat: float | None = None
+    lon: float | None = None
+    heading_deg: float | None = None
+    tilt_deg: float | None = None
+    roll_deg: float | None = None
+    elevation: tuple[float, ...] | None = None
+    country: str | None = None
 
 
 def in_month_window(month: int | None, window: tuple[int, int]) -> bool:
@@ -158,7 +167,11 @@ class StreetViewPanorama:
 
     ``date`` is this panorama's own ``(year, month)`` capture date, and
     ``captures`` lists every capture available at this location (this
-    panorama plus its historical passes), newest first.
+    panorama plus its historical passes), newest first. ``heading_deg``,
+    ``tilt_deg`` (90 = level) and ``roll_deg`` orient the image,
+    ``elevation`` holds Google's two elevation-like values (meaning
+    unverified) and ``country`` the country code, each ``None`` when the
+    answer does not give it.
     """
 
     id: str
@@ -168,6 +181,11 @@ class StreetViewPanorama:
     image_sizes: list[Size]
     date: tuple[int, int] | None = None
     captures: list[PanoCapture] = field(default_factory=list)
+    heading_deg: float | None = None
+    tilt_deg: float | None = None
+    roll_deg: float | None = None
+    elevation: tuple[float, ...] | None = None
+    country: str | None = None
 
     @property
     def is_third_party(self) -> bool:
@@ -248,17 +266,22 @@ class StreetViewPanorama:
             ),
         )
 
-    def clone_for_capture(self, capture: PanoCapture) -> StreetViewPanorama:
+    def clone_for_capture(
+        self, capture: PanoCapture, own_position: bool = False
+    ) -> StreetViewPanorama:
         """A downloadable panorama for ``capture`` reusing this pano's tiling.
 
         Street View panoramas share one tiling scheme (512-px tiles, fixed
         power-of-two image sizes per zoom), so a historical capture downloads
-        through the same tile endpoint with the current pano's geometry.
+        through the same tile endpoint with the current pano's geometry. The
+        clone has the capture's pose; it sits at this pano's position unless
+        ``own_position`` and the capture's own position is known.
         """
+        own = own_position and capture.lat is not None and capture.lon is not None
         return StreetViewPanorama(
             id=capture.id,
-            lat=self.lat,
-            lon=self.lon,
+            lat=capture.lat if own else self.lat,
+            lon=capture.lon if own else self.lon,
             tile_size=self.tile_size,
             image_sizes=self.image_sizes,
             date=(
@@ -266,6 +289,11 @@ class StreetViewPanorama:
                 if capture.year is not None and capture.month is not None
                 else None
             ),
+            heading_deg=capture.heading_deg,
+            tilt_deg=capture.tilt_deg,
+            roll_deg=capture.roll_deg,
+            elevation=capture.elevation,
+            country=capture.country or self.country,
         )
 
 
@@ -505,19 +533,65 @@ def _parse_date(raw) -> tuple[int, int] | None:
         return None
 
 
+def _number(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pose(block) -> dict:
+    """The pose fields of a ``[position, elevation, orientation, _, country]``
+    block: ``lat`` / ``lon`` from ``[_, _, lat, lon]``, the elevation values
+    as given (``[a, _, b]``), ``heading_deg`` / ``tilt_deg`` / ``roll_deg``
+    from the orientation and ``country``; missing parts are ``None``."""
+
+    def part(i):
+        try:
+            return block[i]
+        except (IndexError, TypeError):
+            return None
+
+    position, elevation, orientation = part(0), part(1), part(2)
+    position = position if isinstance(position, list) else []
+    angles = orientation if isinstance(orientation, list) else []
+    angles = [_number(a) for a in angles[:3]] + [None] * (3 - len(angles[:3]))
+    heights = [_number(v) for v in elevation or [] if v is not None]
+    country = part(4)
+    return {
+        "lat": _number(position[2]) if len(position) > 3 else None,
+        "lon": _number(position[3]) if len(position) > 3 else None,
+        "heading_deg": angles[0],
+        "tilt_deg": angles[1],
+        "roll_deg": angles[2],
+        "elevation": tuple(heights) if heights else None,
+        "country": country if isinstance(country, str) else None,
+    }
+
+
 def _parse_captures(
     msg, current_id: str, current_date: tuple[int, int] | None
 ) -> list[PanoCapture]:
     """Every capture at this location: the current pano plus historical passes.
 
-    The current pano's date lives at ``msg[6][7]``; the historical timeline at
-    ``msg[5][0][8]`` is a list of ``[index_into_pano_array, [year, month], …]``
-    where the index points into the panorama array at ``msg[5][0][3][0]``.
-    Returns captures newest-first, de-duplicated by panorama id.
+    The current pano's date lives at ``msg[6][7]`` and its pose at
+    ``msg[5][0][1]``; the historical timeline at ``msg[5][0][8]`` is a list of
+    ``[index_into_pano_array, [year, month], …]`` where the index points into
+    the panorama array at ``msg[5][0][3][0]``, whose entries hold each
+    capture's id at ``[0][1]`` and its own pose at ``[2]``. A historical
+    capture takes the location's country. Returns captures newest-first,
+    de-duplicated by panorama id.
     """
+    try:
+        current = _pose(msg[5][0][1])
+    except (IndexError, TypeError):
+        current = _pose(None)
+    country = current["country"]
     captures: list[PanoCapture] = []
     if current_date is not None:
-        captures.append(PanoCapture(current_id, current_date[0], current_date[1]))
+        captures.append(
+            PanoCapture(current_id, current_date[0], current_date[1], **current)
+        )
 
     try:
         panos = msg[5][0][3][0]
@@ -535,7 +609,12 @@ def _parse_captures(
                 continue
             if date is None:
                 continue
-            captures.append(PanoCapture(pid, date[0], date[1]))
+            try:
+                pose = _pose(panos[idx][2])
+            except (IndexError, TypeError):
+                pose = _pose(None)
+            pose["country"] = pose["country"] or country
+            captures.append(PanoCapture(pid, date[0], date[1], **pose))
 
     seen: set[str] = set()
     unique: list[PanoCapture] = []
@@ -559,6 +638,7 @@ def _parse_pano_message(msg) -> StreetViewPanorama:
         date = _parse_date(msg[6][7])
     except (IndexError, TypeError):
         date = None
+    pose = _pose(msg[5][0][1])
     return StreetViewPanorama(
         id=panoid,
         lat=lat,
@@ -567,6 +647,11 @@ def _parse_pano_message(msg) -> StreetViewPanorama:
         image_sizes=image_sizes,
         date=date,
         captures=_parse_captures(msg, panoid, date),
+        heading_deg=pose["heading_deg"],
+        tilt_deg=pose["tilt_deg"],
+        roll_deg=pose["roll_deg"],
+        elevation=pose["elevation"],
+        country=pose["country"],
     )
 
 

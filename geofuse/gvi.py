@@ -270,6 +270,25 @@ def _user_search_points(area, buffer_m: float, grid_crs) -> list[tuple[float, fl
     return list(zip(centres.y.tolist(), centres.x.tolist()))
 
 
+def metadata_columns(pano, fields) -> dict:
+    """The output columns of the chosen ``pano_metadata`` ``fields`` for
+    ``pano``, values as Google gives them (``None`` when it does not):
+    ``pano_heading``, ``pano_tilt``, ``pano_roll``, ``pano_elevation_1`` /
+    ``_2``, ``pano_country``. ``capture_position`` adds no column."""
+    elevation = [*(pano.elevation or ()), None, None]
+    columns = {
+        "heading": {"pano_heading": pano.heading_deg},
+        "tilt": {"pano_tilt": pano.tilt_deg},
+        "roll": {"pano_roll": pano.roll_deg},
+        "elevation": {
+            "pano_elevation_1": elevation[0],
+            "pano_elevation_2": elevation[1],
+        },
+        "country": {"pano_country": pano.country},
+    }
+    return {k: v for f in fields for k, v in columns.get(f, {}).items()}
+
+
 def search_radius_m(step_m: float) -> float:
     """The panorama search radius of a grid of ``step_m`` metres: the cell's
     half-diagonal, which reaches every corner of a point's own cell, while a
@@ -450,6 +469,7 @@ class GVIEngine:
     log_points: bool = False
     sample_at_panorama: bool = False
     include_user_panoramas: bool = False
+    pano_metadata: tuple = ()
     # Set from the grid step by each run (``run_analysis``).
     search_radius_m: float = search_radius_m(75)
 
@@ -687,6 +707,8 @@ class GVIEngine:
         # year / month window is marked, so the sidecar can count it.
         download_pano = pano
         pano_date = getattr(pano, "date", None)
+        own_position = "capture_position" in self.pano_metadata
+        own_known = False
         if target_year is not None or month_window is not None:
             capture = pano.select_capture(
                 target_year,
@@ -710,7 +732,8 @@ class GVIEngine:
                 miss[WINDOW_MISS_KEY] = _window_miss(pano, target_year, max_year_diff)
                 return ("done", miss)
             if capture.id != pano.id:
-                download_pano = pano.clone_for_capture(capture)
+                download_pano = pano.clone_for_capture(capture, own_position)
+                own_known = own_position and capture.lat is not None
             pano_date = (
                 (capture.year, capture.month)
                 if capture.year is not None and capture.month is not None
@@ -721,10 +744,15 @@ class GVIEngine:
         pano_date_str = _format_pano_date(pano_date)
         short = pid[:12]
         positions = self.__dict__.setdefault("_pano_positions", {})
-        if pid not in positions:
+        if pid not in positions and own_known:
+            positions[pid] = (download_pano.lat, download_pano.lon, "panorama")
+        elif pid not in positions:
             positions[pid] = await self._position(
                 pano, download_pano, session, throttle
             )
+        if self.pano_metadata:
+            fields = self.__dict__.setdefault("_pano_fields", {})
+            fields.setdefault(pid, metadata_columns(download_pano, self.pano_metadata))
 
         # Cache lookups (run-local fail set + persistent success cache)
         if pid in failed_panos:
@@ -1142,6 +1170,9 @@ class GVIEngine:
                 if self.include_user_panoramas:
                     user = gsv.is_third_party_panoid(result["pano_id"])
                     result["pano_source"] = "user" if user else "official"
+                if self.pano_metadata:
+                    fields = self.__dict__.get("_pano_fields", {})
+                    result.update(fields.get(result["pano_id"], {}))
                 result_callback(result)
             async with completed_lock:
                 completed += 1
@@ -1423,6 +1454,7 @@ class GVIEngine:
         log_points=False,
         sample_at_panorama=False,
         include_user_panoramas=False,
+        pano_metadata=None,
     ):
         """Segment the panorama nearest each point and record its GVI.
 
@@ -1454,10 +1486,18 @@ class GVIEngine:
         within the radius take a user panorama, and records ``pano_source``
         (``official`` / ``user``) with every result. A point with a
         ``pano_id`` column value uses that panorama without a search.
+
+        ``pano_metadata`` (``settings.PANO_METADATA``) adds the chosen
+        panorama metadata of the capture used to every result
+        (:func:`metadata_columns`); ``capture_position`` places a historical
+        capture at its own position from the metadata answer, without the
+        extra request ``sample_at_panorama`` otherwise makes.
         """
         self.last_run_stats = None
         self.sample_at_panorama = bool(sample_at_panorama)
         self.include_user_panoramas = bool(include_user_panoramas)
+        self.pano_metadata = tuple(pano_metadata or ())
+        self._pano_fields: dict = {}
         self._pano_positions: dict = {}
         self.log_points = bool(log_points)
         self.search_radius_m = search_radius_m(step)
