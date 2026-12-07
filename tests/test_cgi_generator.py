@@ -40,6 +40,10 @@ _INPUTS = """
     """
 
 
+#: The study's CGI grid, set here so the test does not follow the default.
+_SPACING_M = 50.0
+
+
 def _area(folder: str, bounds) -> str:
     path = os.path.join(folder, "area.gpkg")
     gpd.GeoDataFrame(geometry=[box(*bounds)], crs="EPSG:4326").to_file(path)
@@ -66,7 +70,11 @@ class StudyMapTests(unittest.TestCase):
         cls.folder = tempfile.mkdtemp(prefix="geofuse-cgi-map-")
         _write_study(cls.folder)
         _ctx, cls.bundle = run_study(
-            cls.folder, _INPUTS, write_composite_map=True, whole_grid_scaling=False
+            cls.folder,
+            _INPUTS,
+            write_composite_map=True,
+            whole_grid_scaling=False,
+            cgi_grid_spacing_m=_SPACING_M,
         )
         cls.study = cls.bundle["artifacts_dir"]
         cohort = gpd.read_file(os.path.join(cls.folder, "cohort.gpkg"))
@@ -85,7 +93,7 @@ class StudyMapTests(unittest.TestCase):
 
     def test_the_formula_is_the_studys(self):
         self.assertEqual(self.formula.name, self.bundle["cgi_formula"])
-        self.assertEqual(self.formula.grid_spacing_m, 50.0)
+        self.assertEqual(self.formula.grid_spacing_m, _SPACING_M)
         self.assertFalse(self.formula.whole_grid_scaling)
 
     def test_cells_hold_the_studys_values(self):
